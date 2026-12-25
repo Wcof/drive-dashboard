@@ -1,40 +1,11 @@
-const MAP_STYLE_URL = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
-const SITE_IMAGE_COORDS = [
-    [121.4688, 31.2356], // top-left
-    [121.4794, 31.2356], // top-right
-    [121.4794, 31.2264], // bottom-right
-    [121.4688, 31.2264]  // bottom-left
-];
-const SITE_VIEW_BOUNDS = [
-    [SITE_IMAGE_COORDS[0][0], SITE_IMAGE_COORDS[2][1]], // west, south
-    [SITE_IMAGE_COORDS[1][0], SITE_IMAGE_COORDS[0][1]]  // east, north
-];
-const siteCoord = (x, y) => {
-    const left = SITE_IMAGE_COORDS[0][0];
-    const right = SITE_IMAGE_COORDS[1][0];
-    const top = SITE_IMAGE_COORDS[0][1];
-    const bottom = SITE_IMAGE_COORDS[2][1];
-    return [
-        +(left + (right - left) * x).toFixed(6),
-        +(top - (top - bottom) * y).toFixed(6)
-    ];
-};
-const SITE_CENTER = siteCoord(0.5, 0.5);
+import { createSiteMap } from './site-map.js';
+import { getLayers, getSiteFeatures, projectSite, searchSite, siteCoord, visibleFeatures } from './site-model.js';
 
-const map = new maplibregl.Map({
-    container: 'map',
-    style: MAP_STYLE_URL,
-    center: SITE_CENTER,
-    zoom: 17.15,
-    pitch: 0,
-    bearing: 0,
-    antialias: true,
-    interactive: true,
-    dragRotate: false,
-    dragPan: true
+const defaultLayers = () => ({
+    mode: 'all', labels: true, robots: true, points: true, docks: true, route: true,
+    work: true, zones: true, workStatus: 'all', alerts: true, aps: false,
+    pointAreas: { A: true, B: true, C: true, E: true }
 });
-
-const DEFAULT_VIEW = { center: SITE_CENTER, zoom: 17.15, pitch: 0, bearing: 0 };
 
 // ==== 1. State Model ====
 let robotFilter = 'all';
@@ -62,17 +33,14 @@ const state = {
     envHistoryRange: 7,
     envFocusPointIndex: 0,
     currentControlRobotId: null,
-    mapUi: {
-        labels: true,
-        robots: true,
-        points: true,
-        pointAreas: { A: true, B: true, C: true },
-        docks: true,
-        pointStatus: true,
-        route: true
-    }
+    mapUi: defaultLayers(),
+    autoRotate: false,
+    alertCarouselPage: 0,
+    alertCarouselPauseUntil: 0,
+    alertCarouselHover: false
 };
 let envRealtimeTicker = null;
+let alertCarouselTimer = null;
 
 const ROBOT_MILEAGE_KM = {
     'R-07': 4820,
@@ -100,11 +68,10 @@ const ROBOT_BIZ_STATUS_LABEL = {
     standby: '待机',
     warning: '异常'
 };
-const POINT_STATUS_LABEL = { running: '已巡', pending: '未巡', warn: '异常', danger: '异常', completed: '已巡' };
 let broadcastTickerTimer = null;
 let broadcastTickerIndex = 0;
 
-let mapPopup = null;
+let popupAnchor = null;
 const getRobotBizStatus = (robot) => {
     if (!robot) return 'standby';
     if (robot.status === 'charging') return 'charging';
@@ -126,7 +93,8 @@ const setTimelineVisible = (visible) => {
 const closeMapPopup = () => {
     const el = document.getElementById('map-popup-body');
     if (el) el.style.display = 'none';
-    mapPopup = null;
+    popupAnchor = null;
+    setTimelineVisible(false);
 };
 
 const getRobotSpeedKmh = (robot) => {
@@ -193,30 +161,27 @@ const openEvidenceModal = ({
 };
 
 const positionPopupAtFeature = (coords) => {
+    popupAnchor = coords;
     const el = document.getElementById('map-popup-body');
-    if (!el) return;
-    try {
-        const point = map.project(coords);
-        const mapRect = map.getContainer().getBoundingClientRect();
-        let left = mapRect.left + point.x + 20;
-        let top = mapRect.top + point.y - 170;
-        // Keep popup on screen
-        const popW = Math.max(340, el.offsetWidth || 340);
-        const popH = Math.max(420, el.offsetHeight || 560);
-        const margin = 12;
-        if (left + popW > window.innerWidth) left = mapRect.left + point.x - popW - 20;
-        if (top < margin) top = margin;
-        if (top + popH > window.innerHeight - margin) {
-            top = Math.max(margin, window.innerHeight - popH - margin - 20);
-        }
-        el.style.left = left + 'px';
-        el.style.top = top + 'px';
-    } catch (e) {
-        // Fallback: center of screen
-        el.style.left = '50%';
-        el.style.top = '50%';
-        el.style.transform = 'translate(-50%, -50%)';
-    }
+    const point = map.project(coords);
+    if (!point || !el) return;
+    // The 1920×1080 screen is CSS-scaled to the display; popups live in
+    // its coordinate space, so convert client rects back to design pixels.
+    const screen = document.getElementById('screen');
+    const screenRect = screen.getBoundingClientRect();
+    const designW = screen.clientWidth || 1920;
+    const designH = screen.clientHeight || 1080;
+    const kx = screenRect.width / designW || 1;
+    const ky = screenRect.height / designH || 1;
+    const rect = document.getElementById('map').getBoundingClientRect();
+    const mapLeft = (rect.left - screenRect.left) / kx;
+    const mapTop = (rect.top - screenRect.top) / ky;
+    const w = el.offsetWidth;
+    const x = mapLeft + point.x;
+    const left = x + w + 26 > designW ? x - w - 26 : x + 26;
+    const top = mapTop + point.y - el.offsetHeight / 2;
+    el.style.left = `${Math.max(8, Math.min(left, designW - w - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(top, designH - el.offsetHeight - 10))}px`;
 };
 
 const showRobotPopup = (robotId) => {
@@ -312,7 +277,6 @@ const showRobotPopup = (robotId) => {
             el.style.transform = '';
         }
         positionPopupAtFeature(r.coords);
-        mapPopup = robotId;
         setTimelineVisible(true);
         renderTimeline();
         console.log('[Popup] Robot popup shown for:', robotId);
@@ -616,7 +580,6 @@ const showInspectionPointPopup = (pointId) => {
             });
         }
         positionPopupAtFeature(coords);
-        mapPopup = pointId;
         console.log('[Popup] Inspection point popup shown for:', pointId);
     } catch (err) {
         console.error('[Popup] Error showing inspection point popup:', err);
@@ -692,7 +655,6 @@ const showDockPopup = (dockId) => {
             el.style.transform = '';
         }
         positionPopupAtFeature(dock.coords);
-        mapPopup = dockId;
     } catch (err) {
         console.error('[Popup] Error showing dock popup:', err);
     }
@@ -733,7 +695,6 @@ const showApPopup = (apId) => {
         }
         setTimelineVisible(false);
         positionPopupAtFeature(ap.coords);
-        mapPopup = ap.id;
     } catch (err) {
         console.error('[Popup] Error showing AP popup:', err);
     }
@@ -850,14 +811,42 @@ const DATA = {
                     ]
                 }
             ]
+        },
+        'T-03': {
+            inspectionPoints: []
         }
     },
+    workTickets: [
+        {
+            id: 'W-01', ticketNo: 'WT-2026-0624-001', name: '阀门检修', areaName: 'B 区管廊',
+            pointId: 'IP-B3', state: 'guarding', robotId: 'R-12', window: '09:00–11:30', scheduled: true,
+            guardZone: [siteCoord(0.49, 0.51), siteCoord(0.61, 0.51), siteCoord(0.61, 0.66), siteCoord(0.49, 0.66)]
+        },
+        {
+            id: 'W-02', ticketNo: 'WT-2026-0624-002', name: '高处作业', areaName: 'E 区冷凝塔',
+            pointId: 'IP-E5', state: 'pending', robotId: 'R-11', window: '14:00–16:00', scheduled: true,
+            guardZone: [siteCoord(0.75, 0.57), siteCoord(0.88, 0.57), siteCoord(0.88, 0.74), siteCoord(0.75, 0.74)]
+        },
+        {
+            id: 'W-03', ticketNo: 'WT-2026-0624-003', name: '吊装作业', areaName: 'B 区主门',
+            pointId: 'IP-B1', state: 'completed', robotId: 'R-07', window: '08:00–08:40', scheduled: true,
+            guardZone: [siteCoord(0.14, 0.54), siteCoord(0.26, 0.54), siteCoord(0.26, 0.72), siteCoord(0.14, 0.72)]
+        }
+    ],
+    patrolSchedules: [
+        { id: 'P-01', type: '四轮', state: 'completed', name: 'A区晨间例行巡检', robotId: 'R-11', window: '07:00–07:40' },
+        { id: 'P-02', type: '四轮', state: 'running', name: '动力站房综合特巡', robotId: 'R-07', taskId: 'T-01', window: '09:10–11:00' },
+        { id: 'P-03', type: '四轮', state: 'running', name: '主干道例行安防护卫', robotId: 'R-12', taskId: 'T-02', window: '09:20–10:30' },
+        { id: 'P-04', type: '四轮', state: 'pending', name: 'C区仓储例行巡检', robotId: 'R-11', window: '14:00–15:30' },
+        { id: 'P-05', type: '挂轨', state: 'running', name: 'B区管廊挂轨巡检', robotId: 'R-02', taskId: 'T-03', window: '08:30–10:00' },
+        { id: 'P-06', type: '挂轨', state: 'pending', name: '液氨罐区挂轨巡检', robotId: null, window: '15:30–17:00' }
+    ],
     robots: [
-        { id: 'R-07', status: 'safe', label: '执行中', task: 'E区|动力站房特巡', battery: 82, coords: [121.4755, 31.2315], taskId: 'T-01', robotType: '四轮' },
-        { id: 'R-12', status: 'safe', label: '执行中', task: 'B区|例行安防', battery: 65, coords: [121.4710, 31.2290], taskId: 'T-02', robotType: '履带' },
-        { id: 'R-02', status: 'warn', label: '返航中', task: '返回C区基站', battery: 15, coords: [121.4770, 31.2295], taskId: null, robotType: '滑轨' },
-        { id: 'R-11', status: 'charging', label: '充电中', task: 'A区充换站|待命', battery: 100, coords: [121.4725, 31.2280], taskId: null, robotType: '四轮' },
-        { id: 'R-05', status: 'danger', label: '故障', task: '底盘驱动脱机', battery: 45, coords: [121.4765, 31.2320], taskId: null, robotType: '履带' }
+        { id: 'R-07', status: 'safe', label: '执行中', task: 'E区|动力站房特巡', battery: 82, coords: [121.4755, 31.2315], taskId: 'T-01', robotType: '四轮', model: '轮式防爆巡检机器人' },
+        { id: 'R-12', status: 'safe', label: '执行中', task: 'B区|例行安防', battery: 65, coords: [121.4710, 31.2290], taskId: 'T-02', robotType: '四轮', model: '轮式安防巡检机器人' },
+        { id: 'R-02', status: 'safe', label: '执行中', task: 'B区|管廊挂轨巡检', battery: 63, coords: [121.4770, 31.2295], taskId: 'T-03', robotType: '挂轨', model: '轨行式巡检机器人' },
+        { id: 'R-11', status: 'charging', label: '充电中', task: 'A区充换站|待命', battery: 100, coords: [121.4725, 31.2280], taskId: null, robotType: '四轮', model: '轮式防爆巡检机器人' },
+        { id: 'R-05', status: 'danger', label: '故障', task: '底盘驱动脱机', battery: 45, coords: [121.4765, 31.2320], taskId: null, robotType: '挂轨', model: '轨行式巡检机器人' }
     ],
     tasks: {
         'T-01': {
@@ -865,7 +854,7 @@ const DATA = {
             bgImg: makeMockImg('Task T-01', '#16212f', '#274764'),
             taskName: '动力站房综合特巡',
             state: 'running',
-            type: "例行防爆", region: "E区", stage: "检测 3# 点",
+            driveType: '四轮', type: "例行防爆", region: "E区", stage: "检测 3# 点",
             cov: "85%", inspected: 142, anomaly: 1, highRisk: 0, review: 2, prog: "33%", eta: "14m", bar: "33%",
             targetCoords: [121.4740, 31.2270], robotCoords: [121.4755, 31.2315],
             path: [[121.4725, 31.2315], [121.4755, 31.2315]],
@@ -888,7 +877,7 @@ const DATA = {
             bgImg: makeMockImg('Task T-02', '#17271d', '#3a5c44'),
             taskName: '主干道例行安防护卫',
             state: 'running',
-            type: "自主安保", region: "B区", stage: "前往入闸",
+            driveType: '四轮', type: "自主安保", region: "B区", stage: "前往入闸",
             cov: "42%", inspected: 64, anomaly: 1, highRisk: 1, review: 5, prog: "60%", eta: "7m", bar: "60%",
             targetCoords: [121.4715, 31.2335], robotCoords: [121.4710, 31.2290],
             path: [[121.4700, 31.2290], [121.4710, 31.2290]],
@@ -903,12 +892,37 @@ const DATA = {
                     { time: '巡航扫描', name: '出入口', res: '前往', status: 'active', pos: '85%', coords: [121.4720, 31.2340] }
                 ]
             }
+        },
+        'T-03': {
+            bot: 'R-02',
+            bgImg: makeMockImg('Task T-03', '#16222f', '#2b4e5f'),
+            taskName: 'B区管廊挂轨巡检',
+            state: 'running',
+            driveType: '挂轨', type: '挂轨巡线', region: 'B区', stage: '管廊巡线中',
+            cov: '42%', inspected: 24, anomaly: 0, highRisk: 0, review: 0, prog: '42%', eta: '9m', bar: '42%',
+            targetCoords: siteCoord(0.72, 0.76), robotCoords: siteCoord(0.58, 0.71),
+            path: [siteCoord(0.38, 0.34), siteCoord(0.51, 0.34), siteCoord(0.51, 0.58), siteCoord(0.58, 0.71)],
+            futurePath: [siteCoord(0.58, 0.71), siteCoord(0.72, 0.76), siteCoord(0.88, 0.76), siteCoord(0.90, 0.55), siteCoord(0.78, 0.52)],
+            targetLine: [siteCoord(0.58, 0.71), siteCoord(0.72, 0.76)],
+            aimSafe: true, targetLabel: '管廊东段配电箱', eviResult: '自动识别: 未见异常', eviClass: 'safe-txt',
+            timeline: {
+                title: '当前执行：B区管廊挂轨巡检 (R-02)',
+                nodes: [
+                    { time: '08:30', name: '管廊入口', res: '✓', status: 'safe', pos: '15%', coords: siteCoord(0.38, 0.34) },
+                    { time: '08:48', name: '中段立柱', res: '✓', status: 'safe', pos: '40%', coords: siteCoord(0.51, 0.58) },
+                    { time: '进行中', name: '管廊出口', res: '当前目标', status: 'active', pos: '66%', coords: siteCoord(0.58, 0.71) },
+                    { time: '待定', name: '东侧平台', res: '', status: 'future', pos: '92%', coords: siteCoord(0.72, 0.76) }
+                ]
+            }
         }
     },
     alerts: [
         { id: 'A-01', bgImg: makeMockImg('Alert A-01', '#3a1212', '#5d1d1d'), time: '10:32', level: 'danger', state: '未确认', device: '2#高压冷凝机组', loc: 'E区-3#点', defect: '轴承频域异响(800Hz峰值)', taskId: 'T-01', coords: [121.4725, 31.2325], aimSafe: true, targetLabel: '冷凝轴承 [锁死]', eviResult: '分析: 剧烈共振摩擦声', eviClass: 'danger-txt', lastTime: '昨日 15:00', lastResult: '正常', comp: '突发异常' },
         { id: 'A-02', bgImg: makeMockImg('Alert A-02', '#3a2a14', '#594321'), time: '09:15', level: 'warn', state: '待复核', device: 'A区换热阀', loc: '主管廊前端', defect: '热成像法兰面超限 85℃', taskId: 'T-02', coords: [121.4715, 31.2335], aimSafe: true, targetLabel: '换热阀法兰 [热成像]', eviResult: '分析: 温度超阈 12%', eviClass: 'warn-txt', lastTime: '本周一', lastResult: '78℃', comp: '持续升温(+7℃)' },
-        { id: 'A-03', bgImg: makeMockImg('Alert A-03', '#172033', '#334f7c'), time: '11:45', level: 'danger', state: '待复核', device: 'B区冷媒管线', loc: '侧边管囊', defect: '气体压力突降', taskId: 'T-01', coords: [121.4729, 31.2331], aimSafe: false, targetLabel: '压力表视窗 [未对准]', eviResult: '分析: 镜头失焦，无法读数', eviClass: 'danger-txt', lastTime: '2天前', lastResult: '正常', comp: '未见异常' }
+        { id: 'A-03', bgImg: makeMockImg('Alert A-03', '#172033', '#334f7c'), time: '11:45', level: 'danger', state: '待复核', device: 'B区冷媒管线', loc: '侧边管囊', defect: '气体压力突降', taskId: 'T-01', coords: [121.4729, 31.2331], aimSafe: false, targetLabel: '压力表视窗 [未对准]', eviResult: '分析: 镜头失焦，无法读数', eviClass: 'danger-txt', lastTime: '2天前', lastResult: '正常', comp: '未见异常' },
+        { id: 'A-04', bgImg: makeMockImg('Alert A-04', '#3a2414', '#5b3c1f'), time: '08:50', level: 'warn', state: '待复核', device: 'C区配电室', loc: 'C区-2#配电柜', defect: '红外测温 A相接头 76℃', taskId: 'T-01', coords: siteCoord(0.82, 0.44), aimSafe: true, targetLabel: '配电柜接头 [热成像]', eviResult: '分析: 温升超阈值', eviClass: 'warn-txt', lastTime: '昨日 09:10', lastResult: '68℃', comp: '持续升温(+8℃)' },
+        { id: 'A-05', bgImg: makeMockImg('Alert A-05', '#162c26', '#285448'), time: '08:32', level: 'warn', state: '未确认', device: 'B区管廊', loc: 'B区-1#法兰', defect: '甲烷浓度 18%LEL', taskId: 'T-02', coords: siteCoord(0.46, 0.58), aimSafe: true, targetLabel: '法兰接口 [气体检测]', eviResult: '分析: 浓度高于阈值', eviClass: 'warn-txt', lastTime: '昨日 08:20', lastResult: '0%LEL', comp: '突发升高' },
+        { id: 'A-06', bgImg: makeMockImg('Alert A-06', '#1c2233', '#333e5e'), time: '08:05', level: 'warn', state: '待复核', device: 'A区门岗', loc: 'A区-1#门禁', defect: '未按规定佩戴安全帽', taskId: 'T-01', coords: siteCoord(0.24, 0.48), aimSafe: true, targetLabel: '人员着装 [安全行为]', eviResult: '分析: 未识别到安全帽', eviClass: 'warn-txt', lastTime: '昨日 08:00', lastResult: '正常', comp: '行为异常' }
     ],
     docks: [
         { id: 'D-01', name: 'A区-主干道充电站', status: 'charging', bot: 'R-11', lastRobot: 'R-07', voltage: '398V', totalCharges: 18, fullNotLeave: 1, queueCount: 2, facadeImg: makeMockImg('A区主干道充电站门面', '#112437', '#294c73'), coords: [121.4725, 31.2280] },
@@ -922,7 +936,30 @@ const DATA = {
         { id: 'AP-A1', name: 'A区-入口AP', area: 'A', status: 'safe', signal: '-51dBm', channel: 'CH-6', band: '2.4GHz', users: 8, uptime: '17天', coords: siteCoord(0.24, 0.48) },
         { id: 'AP-B2', name: 'B区-廊道AP', area: 'B', status: 'safe', signal: '-58dBm', channel: 'CH-40', band: '5GHz', users: 5, uptime: '31天', coords: siteCoord(0.52, 0.60) },
         { id: 'AP-C3', name: 'C区-仓储AP', area: 'C', status: 'danger', signal: '-87dBm', channel: 'CH-149', band: '5GHz', users: 1, uptime: '离线 18m', coords: siteCoord(0.82, 0.44) }
-    ]
+    ],
+    businessOntology: {
+        // 默认工厂：大为制氨（不在界面显示厂名）；以下为演示配置。
+        units: [
+            {
+                id: 'BU-ASU', name: '空分装置', code: 'ASU', state: '运行',
+                objects: [{ name: '空压机组', count: 3 }, { name: '精馏塔', count: 1 }, { name: '氧压机', count: 2 }],
+                comparisons: [
+                    { system: 'GDS', metric: '氧纯度', remote: '99.6%', robot: '99.4%', delta: '-0.2%', status: '一致' },
+                    { system: 'SIS', metric: '主冷液位', remote: '82.0%', robot: '81.5%', delta: '-0.5%', status: '一致' },
+                    { system: 'CDS', metric: '空分负荷', remote: '78.5%', robot: '78.1%', delta: '-0.4%', status: '一致' }
+                ]
+            },
+            {
+                id: 'BU-AMM', name: '合成装置', code: 'AMM', state: '运行',
+                objects: [{ name: '合成塔', count: 2 }, { name: '循环气压缩机', count: 2 }, { name: '氨分离器', count: 1 }],
+                comparisons: [
+                    { system: 'GDS', metric: '氨气浓度', remote: '12 ppm', robot: '14 ppm', delta: '+2 ppm', status: '关注' },
+                    { system: 'SIS', metric: '合成塔压力', remote: '14.20 MPa', robot: '14.18 MPa', delta: '-0.02 MPa', status: '一致' },
+                    { system: 'CDS', metric: '循环气流量', remote: '156,000 Nm³/h', robot: '155,200 Nm³/h', delta: '-800 Nm³/h', status: '一致' }
+                ]
+            }
+        ]
+    }
 };
 
 const INSPECTION_POINT_COORDS = {
@@ -989,8 +1026,8 @@ const applySiteLayout = () => {
     if (t1) {
         t1.robotCoords = pt.R07;
         t1.targetCoords = pt.T1N4;
-        t1.path = [pt.T1N1, pt.T1N2, pt.R07];
-        t1.futurePath = [pt.R07, pt.T1N4, pt.E5];
+        t1.path = [pt.T1N1, pt.T1N2, siteCoord(0.67, 0.48), pt.R07];
+        t1.futurePath = [pt.R07, pt.E3, siteCoord(0.84, 0.57), pt.T1N4, pt.E5];
         t1.targetLine = [pt.R07, pt.T1N4];
         if (Array.isArray(t1.timeline?.nodes)) {
             t1.timeline.nodes[0].coords = pt.T1N1;
@@ -1005,8 +1042,8 @@ const applySiteLayout = () => {
     if (t2) {
         t2.robotCoords = pt.R12;
         t2.targetCoords = pt.B3;
-        t2.path = [pt.B1, pt.R12];
-        t2.futurePath = [pt.R12, pt.B3, pt.T2N3];
+        t2.path = [pt.B1, siteCoord(0.21, 0.81), siteCoord(0.345, 0.81), siteCoord(0.345, 0.56), pt.R12];
+        t2.futurePath = [pt.R12, pt.B3, siteCoord(0.57, 0.17), siteCoord(0.33, 0.17), pt.T2N3];
         t2.targetLine = [pt.R12, pt.B3];
         if (Array.isArray(t2.timeline?.nodes)) {
             t2.timeline.nodes[0].coords = pt.B1;
@@ -1114,159 +1151,139 @@ const toMetricHistoryRecords = (metric) => {
 };
 
 // UI Triggers
-const setFocus = (type, id, opts = {}) => {
+function showTaskPopup(item) {
+    const work = item.kind === 'work';
+    const details = work ? [
+        { label: '作业票号', value: item.ticketNo },
+        { label: '作业区域', value: item.areaName },
+        { label: '看护时段', value: item.window || '未排期', accent: true },
+        { label: '看护方式', value: item.method },
+        { label: '关联巡检点', value: item.point?.name, target: item.pointId },
+        { label: '执行机器人', value: item.robot || '待分配', target: item.robot },
+        ...(item.route ? [{ label: '跟随路线', value: item.route, target: item.point?.taskId, wide: true }] : [])
+    ] : [
+        { label: '任务编号', value: item.id },
+        { label: '当前进度', value: item.prog || '--', accent: true },
+        { label: '执行阶段', value: item.stage },
+        { label: '执行机器人', value: item.bot, target: item.bot },
+        ...((DATA.taskHierarchy[item.id]?.inspectionPoints) || []).map(p => ({ label: '巡检点', value: p.name, target: p.id }))
+    ];
+    const el = document.getElementById('map-popup-body');
+    if (!el) return;
+    const stateLabel = item.status || (work ? GUARD_STATE_LABEL[item.state] : '') || item.state || '--';
+    el.innerHTML = `
+      <div class="map-popup task-popup ${work ? 'is-work' : 'is-patrol'}">
+        <div class="tp-head">
+          <div class="tp-head-main">
+            <span class="tp-kicker">${work ? '作业看护' : '巡检任务'} · ${item.id}</span>
+            <strong class="tp-title">${item.name}</strong>
+          </div>
+          <span class="tp-state is-${item.state || 'running'}">${stateLabel}</span>
+          <button type="button" class="popup-close-btn" aria-label="关闭详情">×</button>
+        </div>
+        <div class="tp-body">
+          <div class="tp-grid">
+            ${details.map((detail) => `
+              <div class="tp-kv${detail.wide ? ' is-wide' : ''}${detail.accent ? ' is-accent' : ''}">
+                <span class="tp-kv-label">${detail.label}</span>
+                ${detail.target && detail.value
+                    ? `<button type="button" class="tp-link" data-target="${detail.target}">${detail.value}<i>›</i></button>`
+                    : `<b class="tp-kv-value">${detail.value || '未关联'}</b>`}
+              </div>`).join('')}
+          </div>
+          <div class="tp-foot"><span>${work ? '点击带 › 的字段可定位' : '点击带 › 的字段可定位巡检点'}</span><span class="tp-foot-id">${item.id}</span></div>
+        </div>
+      </div>`;
+    el.querySelector('.popup-close-btn').onclick = closeMapPopup;
+    el.querySelectorAll('.tp-link[data-target]').forEach((btn) => {
+        btn.onclick = () => locateFeature(btn.dataset.target);
+    });
+    el.style.display = 'block';
+    positionPopupAtFeature(item.coords);
+}
+
+const setFocus = (type, id) => {
     state.autoplayEnabled = false;
     closeMapPopup();
-
-    if (type === 'robot') {
-        if (state.lastClick.type === 'robot' && state.lastClick.id === id && state.viewMode === 'focus') {
-            state.lastClick = { type: null, id: null };
-            state.currentAlertId = null;
-            state.currentDockId = null;
-            state.viewMode = 'global';
-            map.easeTo(DEFAULT_VIEW);
-            document.getElementById('top-context').innerText = '当前视角: 全局场站总览';
-            setAlertPanelVisible(false);
-            setTimelineVisible(false);
-            renderAll();
-            return;
-        }
-
-        state.lastClick = { type, id };
-        state.viewMode = 'focus';
-        state.currentRobotId = id;
-        state.currentAlertId = null;
-        state.currentDockId = null;
-        document.getElementById('top-context').innerText = `巡检追踪: ${id}`;
-        setAlertPanelVisible(false);
-        setTimelineVisible(true);
-        const bot = DATA.robots.find(r => r.id === id);
-        if (bot && bot.taskId) withTaskSelection(bot.taskId, bot.id);
-        if (bot) {
-            map.easeTo({ center: bot.coords, zoom: 18, pitch: 0, bearing: 0 });
-            if (opts.instantPopup) {
-                showRobotPopup(id);
-            } else {
-                setTimeout(() => showRobotPopup(id), 400);
-            }
-        }
-    } else if (type === 'inspectionPoint') {
-        state.lastClick = { type, id };
-        state.viewMode = 'focus';
-        state.currentInspectionPointId = id;
-        state.currentMonitorPointId = null;
-        state.currentMetricKey = null;
-        ensureHierarchySelection();
-        document.getElementById('top-context').innerText = `巡检点详情: ${id}`;
-        setAlertPanelVisible(false);
-        // Keep timeline visible for quick backtrack across inspection points.
-        setTimelineVisible(true);
-        const coords = INSPECTION_POINT_COORDS[id];
-        if (coords) {
-            map.easeTo({ center: coords, zoom: 19, pitch: 0, bearing: 0 });
-            let opened = false;
-            const openPopup = () => {
-                if (opened) return;
-                opened = true;
-                showInspectionPointPopup(id);
-            };
-            map.once('moveend', openPopup);
-            setTimeout(openPopup, 450);
-        }
-    } else if (type === 'alert') {
-        if (state.lastClick.type === 'alert' && state.lastClick.id === id && state.viewMode === 'focus') {
-            state.lastClick = { type: null, id: null };
-            state.currentAlertId = null;
-            state.viewMode = 'global';
-            map.easeTo(DEFAULT_VIEW);
-            document.getElementById('top-context').innerText = '当前视角: 全局场站总览';
-            setAlertPanelVisible(false);
-            setTimelineVisible(false);
-            renderAll();
-            return;
-        }
-
-        state.lastClick = { type, id };
-        state.viewMode = 'focus';
-        state.currentAlertId = id;
-        state.currentDockId = null;
-        document.getElementById('top-context').innerText = `异常聚焦处置: ${id}`;
-        setAlertPanelVisible(true);
-        setTimelineVisible(false);
-        const alt = DATA.alerts.find(a => a.id === id);
-        if (alt && alt.taskId) {
-            withTaskSelection(alt.taskId, DATA.tasks[alt.taskId].bot);
-            map.easeTo({ center: alt.coords, zoom: 19, pitch: 0, bearing: 0 });
-        }
-    } else if (type === 'dock') {
-        if (state.lastClick.type === 'dock' && state.lastClick.id === id && state.viewMode === 'focus') {
-            state.lastClick = { type: null, id: null };
-            state.currentDockId = null;
-            state.viewMode = 'global';
-            map.easeTo(DEFAULT_VIEW);
-            document.getElementById('top-context').innerText = '当前视角: 全局场站总览';
-            setAlertPanelVisible(false);
-            setTimelineVisible(false);
-            renderAll();
-            return;
-        }
-
-        state.lastClick = { type, id };
-        state.viewMode = 'focus';
-        state.currentDockId = id;
-        state.currentAlertId = null;
-        document.getElementById('top-context').innerText = `场站设施: ${id}`;
-        setAlertPanelVisible(false);
-        setTimelineVisible(false);
-        const dock = DATA.docks.find(d => d.id === id);
-        if (dock) {
-            map.flyTo({ center: dock.coords, zoom: 19.5, pitch: 0, bearing: 0 });
-            let opened = false;
-            const openPopup = () => {
-                if (opened) return;
-                opened = true;
-                showDockPopup(id);
-            };
-            map.once('moveend', openPopup);
-            setTimeout(openPopup, 450);
-        }
+    const context = document.getElementById('top-context');
+    state.currentAlertId = null;
+    state.currentDockId = null;
+    state.viewMode = 'focus';
+    state.lastClick = { type, id };
+    setAlertPanelVisible(type === 'alert');
+    if (type === 'all') {
+        state.lastClick = { type: null, id: null };
+        state.viewMode = 'global';
+        context.innerText = '全局场站';
+        map.reset();
     } else if (type === 'node') {
         const coords = id.split(',').map(Number);
-        const pointId = getInspectionPointIdByCoords(coords);
-        if (pointId) {
-            setFocus('inspectionPoint', pointId, { instantPopup: true });
-            return;
+        const point = getInspectionPointIdByCoords(coords);
+        if (point) return locateFeature(point);
+        map.focus(coords);
+    } else {
+        const item = siteFeatures().find(feature => feature.id === id);
+        if (!item || !projectSite(item.coords, false)) return;
+        revealFeature(item);
+        map.focus(item.coords, type === 'route' ? 1.25 : 1.85);
+        switch (type) {
+            case 'robot':
+                state.currentRobotId = id;
+                if (item.taskId) withTaskSelection(item.taskId, id);
+                context.innerText = `巡检追踪 · ${id}`;
+                showRobotPopup(id);
+                setTimelineVisible(Boolean(item.taskId));
+                break;
+            case 'inspectionPoint':
+                state.currentInspectionPointId = id;
+                state.currentMonitorPointId = null;
+                state.currentMetricKey = null;
+                withTaskSelection(item.taskId, DATA.tasks[item.taskId].bot);
+                context.innerText = `巡检点 · ${item.name}`;
+                showInspectionPointPopup(id);
+                setTimelineVisible(true);
+                break;
+            case 'alert':
+                state.currentAlertId = id;
+                if (item.taskId) withTaskSelection(item.taskId, DATA.tasks[item.taskId].bot);
+                context.innerText = `告警 · ${item.device}`;
+                showAlertModal(item);
+                break;
+            case 'dock':
+                state.currentDockId = id;
+                context.innerText = `充电房 · ${item.name}`;
+                showDockPopup(id);
+                break;
+            case 'ap':
+                context.innerText = item.name;
+                showApPopup(id);
+                break;
+            case 'work':
+            case 'route':
+                if (type === 'route') withTaskSelection(id, item.bot);
+                context.innerText = `${item.name} · ${item.status}`;
+                showTaskPopup(item);
+                setTimelineVisible(type === 'route');
+                break;
         }
-        setAlertPanelVisible(false);
-        setTimelineVisible(false);
-        map.easeTo({ center: coords, zoom: 19, pitch: 0, bearing: 0 });
-    } else if (type === 'all' && id === 'global') {
-        state.lastClick = { type: null, id: null };
-        state.currentAlertId = null;
-        state.currentDockId = null;
-        state.viewMode = 'global';
-        map.easeTo(DEFAULT_VIEW);
-        document.getElementById('top-context').innerText = '当前视角: 全局场站总览';
-        setAlertPanelVisible(false);
-        setTimelineVisible(false);
-        renderAll();
-        return;
     }
     renderAll();
 };
 window.setFocus = setFocus;
 
 const tickAutoplay = () => {
-    if (!state.autoplayEnabled) return;
+    if (document.hidden || !state.autoplayEnabled) return;
     const taskKeys = Object.keys(DATA.tasks).filter(k => DATA.tasks[k].state !== 'completed');
+    if (!taskKeys.length) return;
     state.autoplayIndex = (state.autoplayIndex + 1) % taskKeys.length;
     withTaskSelection(taskKeys[state.autoplayIndex], DATA.tasks[taskKeys[state.autoplayIndex]].bot);
     state.currentAlertId = null;
-    document.getElementById('top-context').innerText = `当前视角: 机器人自动漫游 (${state.currentRobotId})`;
-    renderAll();
+    document.getElementById('top-context').innerText = `全局场站 · ${state.currentRobotId} 巡检中`;
+    renderTimeline();
 };
 
-setInterval(tickAutoplay, 8000);
+// The previous auto-cycling context line was for the old single-panel layout.
+// The new command screen keeps a stable context label.
 
 document.querySelectorAll('.filter-btn').forEach(btn => {
     btn.onclick = () => {
@@ -1838,270 +1855,8 @@ const renderTimeline = () => {
     });
 };
 
-const shortenPointName = (name = '') => {
-    const core = String(name).replace(/区|点|#|高压柜|冷凝塔|主门|入闸|换热阀/g, '');
-    const simple = core.trim() || name;
-    return simple.length > 4 ? simple.slice(0, 4) : simple;
-};
-
-const applyMapUiVisibility = () => {
-    if (!map || !map.isStyleLoaded()) return;
-    const vis = (on) => on ? 'visible' : 'none';
-    const showRobots = !!state.mapUi.robots;
-    const showPoints = !!state.mapUi.points;
-    const showDocks = !!state.mapUi.docks;
-    const showRobotLabels = showRobots && !!state.mapUi.labels;
-    const showPointLabels = showPoints && !!state.mapUi.labels;
-    const showDockLabels = showDocks && !!state.mapUi.labels;
-    const showApLabels = showPoints && !!state.mapUi.labels;
-    const showRoutes = !!state.mapUi.route && showRobots && showPoints;
-    const statusMode = !!state.mapUi.pointStatus;
-    const targetColorExpr = statusMode
-        ? ['match', ['get', 'status'], 'warn', '#EF4444', 'danger', '#EF4444', 'pending', '#3B82F6', 'running', '#10B981', 'completed', '#10B981', '#C5A87B']
-        : '#C5A87B';
-
-    const maybeSet = (layer, prop, value, paint = false) => {
-        if (!map.getLayer(layer)) return;
-        if (paint) map.setPaintProperty(layer, prop, value);
-        else map.setLayoutProperty(layer, prop, value);
-    };
-    maybeSet('route-backbone', 'visibility', vis(showRoutes));
-    maybeSet('route-plan-all', 'visibility', vis(showRoutes));
-    maybeSet('route-active', 'visibility', vis(showRoutes));
-    maybeSet('route-future', 'visibility', vis(showRoutes));
-    maybeSet('route-target', 'visibility', vis(showRoutes));
-
-    maybeSet('pts-target', 'visibility', vis(showPoints));
-    maybeSet('pts-target-hit', 'visibility', vis(showPoints));
-    maybeSet('pts-ap', 'visibility', vis(showPoints));
-    maybeSet('pts-ap-hit', 'visibility', vis(showPoints));
-    maybeSet('pts-dock', 'visibility', vis(showDocks));
-    maybeSet('pts-robot', 'visibility', vis(showRobots));
-    maybeSet('pts-robot-hit', 'visibility', vis(showRobots));
-    maybeSet('layer-with-pulsing-dot', 'visibility', vis(showPoints));
-    maybeSet('pts-target-label', 'visibility', vis(showPointLabels));
-    maybeSet('pts-robot-label', 'visibility', vis(showRobotLabels));
-    maybeSet('pts-dock-label', 'visibility', vis(showDockLabels));
-    maybeSet('pts-ap-label', 'visibility', vis(showApLabels));
-    maybeSet('pts-target', 'circle-color', targetColorExpr, true);
-    maybeSet('pts-target', 'circle-stroke-color', statusMode ? '#ffffff' : '#C5A87B', true);
-};
-
-const updateMapLayers = () => {
-    if (!map.isStyleLoaded()) return;
-
-    const isSameCoord = (a, b, eps = 0.00008) => {
-        if (!Array.isArray(a) || !Array.isArray(b)) return false;
-        return Math.abs(a[0] - b[0]) < eps && Math.abs(a[1] - b[1]) < eps;
-    };
-    const buildTaskRoute = (taskId, task, robotCoords) => {
-        const plannedPointCoords = ((DATA.taskHierarchy[taskId]?.inspectionPoints) || [])
-            .map((p) => INSPECTION_POINT_COORDS[p.id])
-            .filter((c) => Array.isArray(c) && c.length === 2);
-        const nodes = (task?.timeline?.nodes || []).filter((n) => Array.isArray(n.coords));
-        if (plannedPointCoords.length >= 2) {
-            const activeNode = nodes.find((n) => n.status === 'active');
-            const anchorCoords = activeNode?.coords || robotCoords || plannedPointCoords[0];
-            let anchorIdx = 0;
-            let minDist = Infinity;
-            plannedPointCoords.forEach((c, idx) => {
-                const dx = c[0] - anchorCoords[0];
-                const dy = c[1] - anchorCoords[1];
-                const dist = dx * dx + dy * dy;
-                if (dist < minDist) {
-                    minDist = dist;
-                    anchorIdx = idx;
-                }
-            });
-            const active = plannedPointCoords.slice(0, anchorIdx + 1);
-            const future = plannedPointCoords.slice(anchorIdx);
-            const target = plannedPointCoords[anchorIdx + 1]
-                ? [plannedPointCoords[anchorIdx], plannedPointCoords[anchorIdx + 1]]
-                : (task?.targetLine || []);
-
-            if (Array.isArray(robotCoords) && robotCoords.length === 2) {
-                if (active.length && !isSameCoord(active[active.length - 1], robotCoords)) {
-                    active.push(robotCoords);
-                }
-                if (!future.length || !isSameCoord(future[0], robotCoords)) {
-                    future.unshift(robotCoords);
-                }
-            }
-
-            return { active, future, target, allPoints: plannedPointCoords };
-        }
-        if (!nodes.length) {
-            return {
-                active: task?.path || [],
-                future: task?.futurePath || [],
-                target: task?.targetLine || [],
-                allPoints: []
-            };
-        }
-        const activeIdxRaw = nodes.findIndex((n) => n.status === 'active');
-        const activeIdx = activeIdxRaw >= 0 ? activeIdxRaw : nodes.length - 1;
-        const active = nodes.slice(0, activeIdx + 1).map((n) => n.coords);
-        const future = nodes.slice(activeIdx).map((n) => n.coords);
-        const target = nodes[activeIdx + 1]
-            ? [nodes[activeIdx].coords, nodes[activeIdx + 1].coords]
-            : (task?.targetLine || []);
-
-        if (Array.isArray(robotCoords) && robotCoords.length === 2) {
-            if (active.length && !isSameCoord(active[active.length - 1], robotCoords)) {
-                active.push(robotCoords);
-            }
-            if (!future.length || !isSameCoord(future[0], robotCoords)) {
-                future.unshift(robotCoords);
-            }
-        }
-        return { active, future, target, allPoints: nodes.map((n) => n.coords) };
-    };
-
-    // Heatmap Update (Removed)
-
-    const rFeats = DATA.robots.map(r => ({
-        type: 'Feature',
-        properties: {
-            type: 'robot',
-            id: r.id,
-            status: r.status,
-            bizStatus: getRobotBizStatus(r),
-            speed: getRobotSpeedKmh(r),
-            shortTask: toTaskShortName(r.task),
-            labelText: `${r.id} ${getRobotSpeedKmh(r)}km/h\n${toTaskShortName(r.task)}`
-        },
-        geometry: { type: 'Point', coordinates: r.coords }
-    }));
-
-    const dFeats = DATA.docks.map(d => {
-        const ds = getDockQueueStats(d);
-        return {
-            type: 'Feature',
-            properties: {
-                type: 'dock',
-                id: d.id,
-                status: d.status,
-                labelText: `${d.id} 充${ds.charging} 停${ds.parked}`
-            },
-            geometry: { type: 'Point', coordinates: d.coords }
-        };
-    });
-
-    const enabledAreas = state.mapUi.pointAreas || { A: true, B: true, C: true };
-    const tFeats = [];
-    Object.keys(DATA.taskHierarchy).forEach(tk => {
-        (DATA.taskHierarchy[tk].inspectionPoints || []).forEach(p => {
-            const coords = INSPECTION_POINT_COORDS[p.id];
-            const area = getPointAreaKey(p);
-            if (!enabledAreas[area]) return;
-            if (coords) {
-                const visit = getPointVisitStats(p.id);
-                const plannedTimes = visit.total + 1;
-                const doneTimes = visit.normal;
-                const stText = POINT_STATUS_LABEL[p.status] || '';
-                tFeats.push({
-                    type: 'Feature',
-                    properties: {
-                        type: 'target',
-                        area,
-                        id: p.id,
-                        name: p.name,
-                        status: p.status,
-                        taskId: tk,
-                        labelText: `${shortenPointName(p.name)}\n今计${plannedTimes} / 已巡${doneTimes} / ${stText}`.trim()
-                    },
-                    geometry: { type: 'Point', coordinates: coords }
-                });
-            }
-        });
-    });
-    const apFeats = DATA.apDevices
-        .filter((ap) => enabledAreas[ap.area])
-        .map((ap) => ({
-            type: 'Feature',
-            properties: {
-                type: 'ap',
-                id: ap.id,
-                name: ap.name,
-                area: ap.area,
-                status: ap.status,
-                labelText: `${ap.id}\n${ap.signal}`
-            },
-            geometry: { type: 'Point', coordinates: ap.coords }
-        }));
-
-    const canShowRoute = state.mapUi.route && state.mapUi.robots && state.mapUi.points;
-    let pathFeats = canShowRoute ? [
-        { type: 'Feature', properties: { type: 'backbone' }, geometry: { type: 'LineString', coordinates: [siteCoord(0.12, 0.52), siteCoord(0.9, 0.52)] } }
-    ] : [];
-
-    if (state.viewMode === 'global') {
-        // Show paths for all running robots
-        DATA.robots.forEach(r => {
-            if (r.taskId && DATA.tasks[r.taskId]) {
-                const t = DATA.tasks[r.taskId];
-                const route = buildTaskRoute(r.taskId, t, r.coords);
-                if (route.active.length >= 2) {
-                    pathFeats.push({ type: 'Feature', properties: { type: 'active' }, geometry: { type: 'LineString', coordinates: route.active } });
-                }
-                if (route.future.length >= 2) {
-                    pathFeats.push({ type: 'Feature', properties: { type: 'future' }, geometry: { type: 'LineString', coordinates: route.future } });
-                }
-                if (route.allPoints.length >= 2) {
-                    pathFeats.push({ type: 'Feature', properties: { type: 'plan-all' }, geometry: { type: 'LineString', coordinates: route.allPoints } });
-                }
-            }
-        });
-    } else {
-        const t = DATA.tasks[state.currentTaskId];
-        if (t) {
-            const focusRobot = DATA.robots.find(r => r.id === t.bot);
-            const route = buildTaskRoute(state.currentTaskId, t, focusRobot?.coords || t.robotCoords);
-            if (route.active.length >= 2) {
-                pathFeats.push({ type: 'Feature', properties: { type: 'active' }, geometry: { type: 'LineString', coordinates: route.active } });
-            }
-            if (route.future.length >= 2) {
-                pathFeats.push({ type: 'Feature', properties: { type: 'future' }, geometry: { type: 'LineString', coordinates: route.future } });
-            }
-            if (route.target.length >= 2) {
-                pathFeats.push({ type: 'Feature', properties: { type: 'target-line' }, geometry: { type: 'LineString', coordinates: route.target } });
-            }
-            if (route.allPoints.length >= 2) {
-                pathFeats.push({ type: 'Feature', properties: { type: 'plan-all' }, geometry: { type: 'LineString', coordinates: route.allPoints } });
-            }
-        }
-    }
-
-    const mapLayerData = map.getSource('business-layers');
-    if (mapLayerData) {
-        mapLayerData.setData({
-            type: 'FeatureCollection',
-            features: [
-                ...(state.mapUi.robots ? rFeats : []),
-                ...(state.mapUi.docks ? dFeats : []),
-                ...(state.mapUi.points ? tFeats : []),
-                ...(state.mapUi.points ? apFeats : [])
-            ]
-        });
-    }
-
-    if (!canShowRoute) pathFeats = [];
-    const pathData = map.getSource('patrol-paths');
-    if (pathData) pathData.setData({ type: 'FeatureCollection', features: pathFeats });
-
-    // Alerts
-    const alertFeats = DATA.alerts.filter(a => a.state.includes('未确认') || a.state.includes('待复')).map(a => ({
-        type: 'Feature', properties: { id: a.id }, geometry: { type: 'Point', coordinates: a.coords }
-    }));
-    const alertData = map.getSource('alerts');
-    if (alertData) alertData.setData({ type: 'FeatureCollection', features: state.mapUi.points ? alertFeats : [] });
-    applyMapUiVisibility();
-
-    if (state.viewMode === 'focus' && state.autoplayEnabled && !state.lastClick.type) {
-        const t = DATA.tasks[state.currentTaskId];
-        if (t) map.easeTo({ center: t.robotCoords, zoom: 17, pitch: 0, bearing: 0 });
-    }
-};
+const siteFeatures = () => getSiteFeatures(DATA, INSPECTION_POINT_COORDS);
+const updateMapLayers = () => map.update(siteFeatures(), state.mapUi, state.lastClick.id);
 
 const classifyRiskCategory = (alert) => {
     const text = `${alert?.defect || ''}${alert?.loc || ''}${alert?.device || ''}`;
@@ -2155,6 +1910,7 @@ const renderBroadcastPanel = (items) => {
     broadcastTickerIndex = 0;
     draw();
     broadcastTickerTimer = setInterval(() => {
+        if (document.hidden) return;
         broadcastTickerIndex = (broadcastTickerIndex + 1) % rolling.length;
         draw();
     }, 2600);
@@ -2228,15 +1984,6 @@ const getAllInspectionPoints = () => {
         points.forEach(p => all.push({ ...p, taskId: tk }));
     });
     return all;
-};
-
-const getPointAreaKey = (point) => {
-    const text = `${point?.name || ''}${point?.id || ''}`;
-    if (/^A区|A区|IP-A/i.test(text)) return 'A';
-    if (/^B区|B区|IP-B/i.test(text)) return 'B';
-    if (/^C区|C区|IP-C/i.test(text)) return 'C';
-    if (/^E区|E区|IP-E/i.test(text)) return 'C';
-    return 'C';
 };
 
 const parseMetricValueParts = (raw) => {
@@ -2425,7 +2172,7 @@ const renderLeadershipPanels = () => {
         }
         if (!envRealtimeTicker) {
             envRealtimeTicker = setInterval(() => {
-                if (!state.envRealtimePointList?.length) return;
+                if (document.hidden || !state.envRealtimePointList?.length) return;
                 state.envFocusPointIndex = (state.envFocusPointIndex + 1) % state.envRealtimePointList.length;
                 renderLeadershipPanels();
             }, 4200);
@@ -2641,11 +2388,442 @@ const openEnvMetricModal = (metricKey) => {
     if (modal) modal.style.display = 'flex';
 };
 
+// ==== Command-center panels ====
+// Follows docs/dashboard-direction.md: 01 机器人 / 02 巡检任务（四轮·挂轨） /
+// 03 作业看护 / 04 边巡边检 / 05 装置情况（报警概览 + 装置对比）.
+const ROBOT_BODY_STATE = {
+    executing: { label: '执行中', cls: 'executing' },
+    returning: { label: '返航中', cls: 'returning' },
+    charging: { label: '充电中', cls: 'charging' },
+    fault: { label: '故障', cls: 'fault' },
+    standby: { label: '待机', cls: 'standby' }
+};
+const GUARD_STATE_LABEL = { guarding: '看护中', pending: '待执行', completed: '已完成' };
+const RISK_CATEGORY_LABEL = { infrared: '热成像异常', gas: '气体异常', device: '设备异常', safeBehavior: '安全行为' };
+const ALARM_LEVEL_LABEL = { danger: '严重', warn: '警告', info: '提示' };
+
+const getRobotBodyState = (robot) => {
+    if (!robot) return 'standby';
+    if (robot.status === 'danger' || /故障/.test(robot.label || '')) return 'fault';
+    if (robot.status === 'charging' || /充电/.test(robot.label || '')) return 'charging';
+    if (/返航/.test(robot.label || '')) return 'returning';
+    if (robot.taskId) return 'executing';
+    return 'standby';
+};
+
+const renderRobotBody = () => {
+    const kpis = document.getElementById('robot-body-kpis');
+    const statusStrip = document.getElementById('robot-status-strip');
+    const list = document.getElementById('robot-body-list');
+    const vars = document.getElementById('robot-vars');
+    const payload = document.getElementById('robot-payload');
+    if (!kpis || !statusStrip || !list || !vars || !payload) return;
+
+    const total = DATA.robots.length;
+    const counts = { executing: 0, returning: 0, charging: 0, fault: 0, standby: 0 };
+    DATA.robots.forEach((robot) => { counts[getRobotBodyState(robot)] += 1; });
+    const online = DATA.robots.filter((robot) => robot.online !== false).length;
+
+    kpis.innerHTML = [
+        { label: '在册数量', value: total, tone: 'gold' },
+        { label: '在线', value: online, tone: 'cyan' },
+        { label: '执行中', value: counts.executing, tone: 'green' },
+        { label: '异常', value: counts.fault, tone: counts.fault ? 'red' : 'dim' }
+    ].map((item) => `
+        <div class="rb-kpi tone-${item.tone}">
+          <span class="rb-kpi-label">${item.label}</span>
+          <span class="rb-kpi-value"><b>${item.value}</b><i>台</i></span>
+        </div>`).join('');
+
+    statusStrip.innerHTML = '<span class="rbs-label">状态</span>' + Object.entries(ROBOT_BODY_STATE)
+        .filter(([key]) => counts[key] > 0)
+        .map(([key, meta]) => `<span class="rbs-item is-${meta.cls}"><i></i>${meta.label}<b>${counts[key]}</b></span>`).join('');
+
+    list.innerHTML = DATA.robots.map((robot) => {
+        const state = ROBOT_BODY_STATE[getRobotBodyState(robot)];
+        const mile = ROBOT_MILEAGE_KM[robot.id] || 0;
+        return `
+          <button type="button" class="rb-row rb-robot is-${state.cls}" data-robot="${robot.id}" title="${robot.model || robot.robotType}">
+            <span class="rb-id"><b>${robot.id}</b><i class="rb-type">${robot.robotType}</i></span>
+            <span class="rb-state"><i class="rb-dot"></i>${state.label}</span>
+            <span class="rb-batt"><span class="rb-batt-track"><span class="rb-batt-fill" style="width:${robot.battery}%"></span></span><b>${robot.battery}%</b></span>
+            <span class="rb-mile">${mile.toLocaleString('en-US')} km</span>
+          </button>`;
+    }).join('');
+    list.querySelectorAll('[data-robot]').forEach((btn) => {
+        btn.onclick = () => setFocus('robot', btn.dataset.robot);
+    });
+
+    const avgBattery = Math.round(DATA.robots.reduce((sum, robot) => sum + robot.battery, 0) / total);
+    const totalMileage = DATA.robots.reduce((sum, robot) => sum + (ROBOT_MILEAGE_KM[robot.id] || 0), 0);
+    vars.innerHTML = [
+        ['平均电量', `${avgBattery}%`],
+        ['累计里程', `${totalMileage.toLocaleString('en-US')} km`],
+        ['今日里程', '286 km'],
+        ['累计运行', '1,258 h']
+    ].map(([label, value]) => `<div class="rb-var"><span>${label}</span><b>${value}</b></div>`).join('');
+
+    const gas = ATTACHMENT_SUMMARY_BASE.gasSensors;
+    const gimbal = ATTACHMENT_SUMMARY_BASE.gimbals;
+    payload.innerHTML = `
+      <span class="rpl-label">挂载</span>
+      <span class="rpl-item"><b>气体传感器</b> ${gas.total}<em>正常 ${gas.normal} · 离线 ${gas.offline}</em></span>
+      <span class="rpl-item"><b>云台</b> ${gimbal.total}<em>正常 ${gimbal.normal} · 离线 ${gimbal.offline}</em></span>`;
+};
+
+const toMinuteRange = (text) => {
+    const match = String(text || '').match(/(\d{1,2}):(\d{2})\D+(\d{1,2}):(\d{2})/);
+    if (!match) return null;
+    return [Number(match[1]) * 60 + Number(match[2]), Number(match[3]) * 60 + Number(match[4])];
+};
+const toClockLabel = (minutes) => `${pad2(Math.floor(minutes / 60))}:${pad2(minutes % 60)}`;
+
+const renderGuardCalendar = (tickets) => {
+    const host = document.getElementById('guard-calendar');
+    if (!host) return;
+    const ranged = tickets
+        .map((ticket) => ({ ticket, range: toMinuteRange(ticket.window) }))
+        .filter((item) => item.range);
+    if (!ranged.length) {
+        host.innerHTML = '<div class="gc-empty">今日暂无看护排期</div>';
+        return;
+    }
+    const start = Math.min(...ranged.map((item) => item.range[0]));
+    const end = Math.max(...ranged.map((item) => item.range[1]));
+    const hourStart = Math.floor(start / 60) * 60;
+    const hourEnd = Math.ceil(end / 60) * 60;
+    const span = Math.max(60, hourEnd - hourStart);
+    const tickStep = span > 360 ? 120 : 60;
+    const ticks = [];
+    for (let minute = hourStart; minute <= hourEnd; minute += tickStep) ticks.push(minute);
+    if (ticks[ticks.length - 1] !== hourEnd) ticks.push(hourEnd);
+    const now = new Date();
+    const dateLabel = `${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} 周${'日一二三四五六'[now.getDay()]}`;
+
+    const rows = DATA.robots.map((robot) => {
+        const assigned = ranged.filter(({ ticket }) => ticket.robotId === robot.id);
+        const blocks = assigned.map(({ ticket, range }) => {
+            const left = (range[0] - hourStart) / span * 100;
+            const width = (range[1] - range[0]) / span * 100;
+            const narrow = width < 13;
+            const label = narrow ? ticket.name.slice(0, 2) : ticket.name;
+            return `<button type="button" class="gc-task is-${ticket.state}${narrow ? ' is-narrow' : ''}" data-work="${ticket.id}" style="left:${left}%;width:${width}%" title="${ticket.name} · ${ticket.window} · ${GUARD_STATE_LABEL[ticket.state] || ticket.state}"><b>${label}</b>${narrow ? '' : `<span>${ticket.window}</span>`}</button>`;
+        }).join('');
+        return `<div class="gc-row${assigned.length ? '' : ' is-idle'}">
+            <div class="gc-res"><b>${robot.id}</b><span>${robot.robotType}</span></div>
+            <div class="gc-track">${blocks || '<span class="gc-idle">空闲</span>'}</div>
+          </div>`;
+    }).join('');
+
+    host.innerHTML = `
+      <div class="gc-head">
+        <span class="gc-title">今日看护排期</span>
+        <span class="gc-meta"><span class="gc-date">${dateLabel}</span><span class="gc-legend"><i class="is-guarding"></i>看护中<i class="is-pending"></i>待执行<i class="is-completed"></i>已完成</span></span>
+      </div>
+      <div class="gc-axis"><span class="gc-res-label">车辆</span><div class="gc-ticks">${ticks.map((minute) => `<span>${toClockLabel(minute)}</span>`).join('')}</div></div>
+      <div class="gc-rows" style="--gc-hours:${Math.max(1, Math.round(span / 60))}">${rows}</div>`;
+
+    host.querySelectorAll('[data-work]').forEach((btn) => {
+        btn.onclick = () => setFocus('work', btn.dataset.work);
+    });
+};
+
+const renderGuardTasks = () => {
+    const summaryEl = document.getElementById('guard-summary');
+    const activeEl = document.getElementById('guard-active');
+    const calendarEl = document.getElementById('guard-calendar');
+    if (!summaryEl || !activeEl || !calendarEl) return;
+    const tickets = DATA.workTickets || [];
+    const counts = { guarding: 0, pending: 0, completed: 0 };
+    tickets.forEach((ticket) => { if (counts[ticket.state] !== undefined) counts[ticket.state] += 1; });
+    const scheduledCount = tickets.filter((ticket) => ticket.scheduled !== false).length;
+    const active = tickets.find((ticket) => ticket.state === 'guarding');
+
+    summaryEl.innerHTML = [
+        { value: tickets.length, label: '作业看护' },
+        { value: counts.guarding, label: '执行中' },
+        { value: counts.completed, label: '已执行' },
+        { value: scheduledCount, label: '已排期' }
+    ].map((item) => `<div class="guard-stat"><b>${item.value}</b><span>${item.label}</span></div>`).join('');
+
+    if (active) {
+        activeEl.innerHTML = `
+          <div class="guard-active-label"><i></i>当前执行中</div>
+          <button type="button" class="guard-active-card" data-work="${active.id}">
+            <span class="gac-main"><b>${active.id} · ${active.name}</b><span>${active.areaName} · ${active.robotId || '待分配'}</span></span>
+            <span class="gac-time">${active.window || '--'}</span>
+          </button>`;
+        activeEl.querySelector('[data-work]').onclick = () => setFocus('work', active.id);
+    } else {
+        activeEl.innerHTML = '<div class="guard-empty">当前没有执行中的作业看护</div>';
+    }
+
+    renderGuardCalendar(tickets);
+};
+
+const renderPatrolDeck = () => {
+    const totalsEl = document.getElementById('patrol-totals');
+    const colsEl = document.getElementById('patrol-cols');
+    if (!totalsEl || !colsEl) return;
+    const schedules = DATA.patrolSchedules || [];
+    const totals = { running: 0, pending: 0, completed: 0 };
+    schedules.forEach((item) => { if (totals[item.state] !== undefined) totals[item.state] += 1; });
+    totalsEl.innerHTML = `
+      <span>今日排期 <b>${schedules.length}</b></span>
+      <span class="pt-running">执行中 <b>${totals.running}</b></span>
+      <span class="pt-pending">待执行 <b>${totals.pending}</b></span>
+      <span class="pt-completed">已完成 <b>${totals.completed}</b></span>`;
+
+    colsEl.innerHTML = ['四轮', '挂轨'].map((type) => {
+        const list = schedules.filter((item) => item.type === type);
+        const typeCounts = { running: 0, pending: 0, completed: 0 };
+        list.forEach((item) => { if (typeCounts[item.state] !== undefined) typeCounts[item.state] += 1; });
+        const rows = list
+            .filter((item) => item.state !== 'completed')
+            .sort((a, b) => (a.state === b.state ? 0 : a.state === 'running' ? -1 : 1))
+            .slice(0, 3)
+            .map((item) => {
+                const running = item.state === 'running';
+                const task = item.taskId ? DATA.tasks[item.taskId] : null;
+                const tag = running ? `执行中 ${task?.prog || ''}` : '待执行';
+                const meta = `${item.robotId || '待分配'} · ${item.window || '--'}`;
+                return running && item.taskId
+                    ? `<button type="button" class="pd-row is-running" data-patrol-task="${item.taskId}"><i class="pd-dot"></i><span class="pd-name">${item.name}</span><span class="pd-meta">${meta}</span><span class="pd-state">${tag}</span></button>`
+                    : `<div class="pd-row is-${item.state}"><i class="pd-dot"></i><span class="pd-name">${item.name}</span><span class="pd-meta">${meta}</span><span class="pd-state">${tag}</span></div>`;
+            }).join('');
+        return `
+          <section class="pd-type is-${type === '四轮' ? 'wheel' : 'rail'}">
+            <header class="pd-type-head">
+              <span class="pd-type-name"><i class="pd-type-icon"></i>${type}</span>
+              <span class="pd-type-stats"><span>排期 <b>${list.length}</b></span><span class="is-running">执行中 <b>${typeCounts.running}</b></span><span class="is-pending">待执行 <b>${typeCounts.pending}</b></span><span class="is-completed">已完成 <b>${typeCounts.completed}</b></span></span>
+            </header>
+            <div class="pd-rows">${rows || '<span class="pd-empty">今日暂无排期</span>'}</div>
+          </section>`;
+    }).join('');
+
+    colsEl.querySelectorAll('[data-patrol-task]').forEach((btn) => {
+        btn.onclick = () => setFocus('route', btn.dataset.patrolTask);
+    });
+};
+
+const ALERT_PAGE_SIZE = 3;
+const getAlertPageCount = () => Math.max(1, Math.ceil((DATA.alerts?.length || 0) / ALERT_PAGE_SIZE));
+
+const syncAlertCarouselUi = () => {
+    const pager = document.getElementById('side-inspect-pager');
+    if (!pager) return;
+    const count = getAlertPageCount();
+    const page = Math.min(Math.max(state.alertCarouselPage, 0), count - 1);
+    state.alertCarouselPage = page;
+    pager.querySelectorAll('[data-alert-page]').forEach((dot, index) => {
+        dot.classList.toggle('is-active', index === page);
+        dot.setAttribute('aria-current', index === page ? 'true' : 'false');
+    });
+    const label = pager.querySelector('.sap-count');
+    if (label) label.textContent = `${page + 1} / ${count}`;
+};
+
+const goAlertPage = (page, { smooth = true } = {}) => {
+    const listEl = document.getElementById('side-inspect-list');
+    if (!listEl) return;
+    const items = listEl.querySelectorAll('.side-alert');
+    const count = getAlertPageCount();
+    if (!items.length) return;
+    const next = ((page % count) + count) % count;
+    const target = items[Math.min(next * ALERT_PAGE_SIZE, items.length - 1)];
+    const top = Math.max(0, target.offsetTop - items[0].offsetTop);
+    state.alertCarouselPage = next;
+    listEl.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+    syncAlertCarouselUi();
+};
+
+const initAlertCarousel = () => {
+    const listEl = document.getElementById('side-inspect-list');
+    if (!listEl) return;
+    let scrollFrame = 0;
+    listEl.addEventListener('scroll', () => {
+        if (scrollFrame) return;
+        scrollFrame = requestAnimationFrame(() => {
+            scrollFrame = 0;
+            const items = listEl.querySelectorAll('.side-alert');
+            if (items.length <= ALERT_PAGE_SIZE) return;
+            const step = Math.max(1, items[ALERT_PAGE_SIZE].offsetTop - items[0].offsetTop);
+            const page = Math.min(getAlertPageCount() - 1, Math.max(0, Math.round(listEl.scrollTop / step)));
+            if (page !== state.alertCarouselPage) {
+                state.alertCarouselPage = page;
+                syncAlertCarouselUi();
+            }
+        });
+    }, { passive: true });
+    const markInteraction = () => { state.alertCarouselPauseUntil = Date.now() + 8000; };
+    listEl.addEventListener('wheel', markInteraction, { passive: true });
+    listEl.addEventListener('touchstart', markInteraction, { passive: true });
+    listEl.addEventListener('pointerdown', markInteraction, { passive: true });
+    listEl.addEventListener('pointerenter', () => { state.alertCarouselHover = true; });
+    listEl.addEventListener('pointerleave', () => {
+        state.alertCarouselHover = false;
+        state.alertCarouselPauseUntil = Date.now() + 2500;
+    });
+    listEl.addEventListener('focus', markInteraction);
+    listEl.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'PageDown') {
+            event.preventDefault();
+            goAlertPage(state.alertCarouselPage + 1);
+            markInteraction();
+        } else if (event.key === 'ArrowUp' || event.key === 'PageUp') {
+            event.preventDefault();
+            goAlertPage(state.alertCarouselPage - 1);
+            markInteraction();
+        }
+    });
+    if (alertCarouselTimer) clearInterval(alertCarouselTimer);
+    alertCarouselTimer = setInterval(() => {
+        if (document.hidden || state.alertCarouselHover || Date.now() < state.alertCarouselPauseUntil) return;
+        if (getAlertPageCount() <= 1) return;
+        goAlertPage(state.alertCarouselPage + 1);
+    }, 5000);
+};
+
+const renderEdgeInspection = () => {
+    const summaryEl = document.getElementById('side-inspect-summary');
+    const listEl = document.getElementById('side-inspect-list');
+    const pager = document.getElementById('side-inspect-pager');
+    const viewport = document.getElementById('side-alert-viewport');
+    if (!summaryEl || !listEl || !pager) return;
+    const alerts = DATA.alerts || [];
+    const danger = alerts.filter((alert) => alert.level === 'danger').length;
+    const warn = alerts.filter((alert) => alert.level === 'warn').length;
+    const pending = alerts.filter((alert) => ['未确认', '待复核'].includes(alert.state)).length;
+    summaryEl.innerHTML = `
+      <span class="sis-main">发现警告 <b>${alerts.length}</b> 条</span>
+      <span class="sis-meta"><span class="sis-danger">严重 ${danger}</span><span class="sis-warn">警告 ${warn}</span><span>待处理 ${pending}</span></span>`;
+    listEl.innerHTML = alerts.map((alert) => {
+        const level = ALARM_LEVEL_LABEL[alert.level] || '提示';
+        const title = String(alert.defect || '').split(/[(（]/)[0];
+        return `
+          <button type="button" class="side-alert is-${alert.level}${state.currentAlertId === alert.id ? ' selected' : ''}" data-alert="${alert.id}">
+            <span class="sa-top"><span class="sa-level">${level}</span><strong class="sa-title">${title}</strong><span class="sa-time">${alert.time}</span></span>
+            <span class="sa-meta"><span class="sa-device">${alert.device}</span><span class="sa-sep">·</span><span>${alert.loc}</span><span class="sa-state">${alert.state}</span></span>
+          </button>`;
+    }).join('');
+    listEl.querySelectorAll('[data-alert]').forEach((btn) => {
+        btn.onclick = () => setFocus('alert', btn.dataset.alert);
+    });
+
+    const pageCount = getAlertPageCount();
+    const selectedIndex = alerts.findIndex((alert) => alert.id === state.currentAlertId);
+    if (selectedIndex >= 0) state.alertCarouselPage = Math.floor(selectedIndex / ALERT_PAGE_SIZE);
+    state.alertCarouselPage = Math.min(Math.max(state.alertCarouselPage, 0), pageCount - 1);
+    listEl.setAttribute('aria-label', `边巡边检警告列表，共 ${alerts.length} 条，每页 ${ALERT_PAGE_SIZE} 条`);
+    if (viewport) viewport.classList.toggle('is-multipage', pageCount > 1);
+    if (pageCount <= 1) {
+        pager.innerHTML = `<span class="sap-total">共 ${alerts.length} 条</span>`;
+        listEl.scrollTop = 0;
+        return;
+    }
+    pager.innerHTML = `
+      <span class="sap-hint"><i></i>自动轮播 · 支持上下滑动</span>
+      <span class="sap-controls">
+        <button type="button" class="sap-btn" id="side-inspect-prev" aria-label="上一页">▲</button>
+        <span class="sap-dots">${Array.from({ length: pageCount }, (_, index) => `<button type="button" class="sap-dot${index === state.alertCarouselPage ? ' is-active' : ''}" data-alert-page="${index}" aria-label="第 ${index + 1} 页"></button>`).join('')}</span>
+        <span class="sap-count">${state.alertCarouselPage + 1} / ${pageCount}</span>
+        <button type="button" class="sap-btn" id="side-inspect-next" aria-label="下一页">▼</button>
+      </span>`;
+    pager.querySelector('#side-inspect-prev').onclick = () => goAlertPage(state.alertCarouselPage - 1);
+    pager.querySelector('#side-inspect-next').onclick = () => goAlertPage(state.alertCarouselPage + 1);
+    pager.querySelectorAll('[data-alert-page]').forEach((dot) => {
+        dot.onclick = () => goAlertPage(Number(dot.dataset.alertPage));
+    });
+    const items = listEl.querySelectorAll('.side-alert');
+    const first = items[state.alertCarouselPage * ALERT_PAGE_SIZE];
+    if (first) listEl.scrollTop = Math.max(0, first.offsetTop - items[0].offsetTop);
+};
+
+const renderDeviceSituation = () => {
+    const el = document.getElementById('device-situation');
+    if (!el) return;
+    const alerts = DATA.alerts || [];
+    const counts = { infrared: 0, gas: 0, device: 0, safeBehavior: 0 };
+    alerts.forEach((alert) => {
+        const category = classifyRiskCategory(alert);
+        counts[category] = (counts[category] || 0) + 1;
+    });
+    const maxCount = Math.max(1, ...Object.values(counts));
+    const order = ['device', 'infrared', 'gas', 'safeBehavior'];
+    const ontology = DATA.businessOntology || { units: [] };
+    const units = ontology.units || [];
+
+    el.innerHTML = `
+      <section class="ds-overview" aria-label="报警概览">
+        <div class="ds-ov-head">
+          <span class="ds-sub-title">报警概览</span>
+          <span class="ds-ov-meta">共 <b>${alerts.length}</b> 条 · <span class="ds-danger">严重 ${alerts.filter((a) => a.level === 'danger').length}</span> · <span class="ds-warn">警告 ${alerts.filter((a) => a.level === 'warn').length}</span></span>
+        </div>
+        <div class="ds-ov-bars">
+          ${order.map((key) => `
+            <button type="button" class="ds-ov-bar" data-overview-cat="${key}">
+              <span class="ds-ov-label">${RISK_CATEGORY_LABEL[key] || key}</span>
+              <span class="ds-ov-track"><span class="ds-ov-fill cat-${key}" style="width:${counts[key] ? Math.max(8, Math.round(counts[key] / maxCount * 100)) : 0}%"></span></span>
+              <b class="ds-ov-count">${counts[key] || 0}</b>
+            </button>`).join('')}
+        </div>
+      </section>
+      <div class="ds-units">
+        ${units.map((unit) => {
+            const objectCount = (unit.objects || []).reduce((sum, item) => sum + item.count, 0);
+            return `
+              <article class="ds-unit">
+                <header class="ds-unit-head">
+                  <span class="ds-unit-name">${unit.name}</span>
+                  <span class="ds-unit-code">${unit.code}</span>
+                  <span class="ds-unit-state"><i></i>${unit.state}</span>
+                  <span class="ds-unit-count">${objectCount} 台设备</span>
+                </header>
+                <div class="ds-objects">${(unit.objects || []).map((item) => `<span class="ds-object">${item.name}<b>${item.count}</b></span>`).join('')}</div>
+                <div class="ds-cmp">
+                  <div class="ds-cmp-head"><span>系统</span><span>指标</span><span>远端</span><span>机器人采集</span><span>偏差</span></div>
+                  <div class="ds-cmp-rows">
+                    ${(unit.comparisons || []).map((item) => `
+                      <div class="ds-cmp-row is-${item.status === '一致' ? 'ok' : 'check'}">
+                        <span class="ds-sys is-${item.system.toLowerCase()}">${item.system}</span>
+                        <span class="ds-metric">${item.metric}</span>
+                        <span class="ds-remote">${item.remote}</span>
+                        <span class="ds-robot">${item.robot}</span>
+                        <span class="ds-delta">${item.delta}</span>
+                      </div>`).join('')}
+                  </div>
+                </div>
+              </article>`;
+        }).join('')}
+      </div>`;
+    el.querySelectorAll('[data-overview-cat]').forEach((btn) => {
+        btn.onclick = () => {
+            const target = alerts.find((alert) => classifyRiskCategory(alert) === btn.dataset.overviewCat);
+            if (target) setFocus('alert', target.id);
+        };
+    });
+};
+
+const renderHeaderMeta = () => {
+    const weather = document.getElementById('weather-summary');
+    if (weather) weather.textContent = `${WEATHER_SNAPSHOT.condition} ${WEATHER_SNAPSHOT.temp}°C ${WEATHER_SNAPSHOT.wind} 湿度${WEATHER_SNAPSHOT.humidity}%`;
+    const safety = document.getElementById('equipment-health-rate');
+    if (safety) safety.textContent = '128天';
+};
+
+const renderCommandCenter = () => {
+    renderHeaderMeta();
+    renderRobotBody();
+    renderPatrolDeck();
+    renderGuardTasks();
+    renderEdgeInspection();
+    renderDeviceSituation();
+};
+
 const renderAll = () => {
-    renderStats(); renderRobots(); renderAlerts(); renderDocks();
-    renderTaskCard(); renderTimeline(); renderEvidence();
+    renderCommandCenter();
     updateMapLayers();
-    renderLeadershipPanels();
+    updateOrbitUi();
 };
 
 document.querySelectorAll('.e-tab').forEach(tab => {
@@ -2753,477 +2931,183 @@ const cockpitEntryBtn = document.getElementById('btn-entry-cockpit');
 if (cockpitEntryBtn) cockpitEntryBtn.onclick = () => goCockpit();
 const tempDispatchBtn = document.getElementById('btn-temp-dispatch');
 if (tempDispatchBtn) tempDispatchBtn.onclick = () => goDispatchCenter(state.currentRobotId || '');
-const resetViewBtn = document.getElementById('btn-reset-view');
-if (resetViewBtn) {
-    resetViewBtn.onclick = () => {
-        state.lastClick = { type: null, id: null };
-        state.viewMode = 'global';
-        map.easeTo(DEFAULT_VIEW);
-        document.getElementById('top-context').innerText = '当前视角: 全局场站总览';
-        setAlertPanelVisible(false);
-        setTimelineVisible(false);
-        renderAll();
-    };
-}
-initLeadershipDateFilter();
-const displayControlBtn = document.getElementById('btn-display-control');
-const displayControlPopover = document.getElementById('display-control-popover');
-const mapSearchBtn = document.getElementById('btn-map-search');
-const mapSearchPopover = document.getElementById('map-search-popover');
-const mapSearchInput = document.getElementById('map-search-input');
-const mapSearchType = document.getElementById('map-search-type');
-const mapSearchSubmit = document.getElementById('btn-map-search-submit');
+const map = createSiteMap({
+    onSelect: locateFeature,
+    onEmpty: () => { if (state.viewMode === 'focus') setFocus('all', 'global'); },
+    onMove: () => { if (popupAnchor) positionPopupAtFeature(popupAnchor); },
+    onOrbit: () => updateOrbitUi()
+});
 
-const syncMapToolbarState = () => {
-    document.querySelectorAll('[data-map-toggle-check]').forEach((cb) => {
-        const key = cb.dataset.mapToggleCheck;
-        cb.checked = !!state.mapUi[key];
-        if (key === 'route') cb.disabled = !(state.mapUi.robots && state.mapUi.points);
-        if (key === 'labels') cb.disabled = !(state.mapUi.robots || state.mapUi.points || state.mapUi.docks);
+function updateOrbitUi() {
+    const orbit = map.getOrbit();
+    const yawOut = document.getElementById('orbit-readout');
+    if (yawOut) yawOut.textContent = `${orbit.yawDeg}°`;
+    const tiltOut = document.getElementById('tilt-readout');
+    if (tiltOut) tiltOut.textContent = `${orbit.elevationDeg}°`;
+    const autoBtn = document.getElementById('btn-orbit-auto');
+    if (autoBtn) autoBtn.setAttribute('aria-pressed', state.autoRotate ? 'true' : 'false');
+}
+
+const initOrbitControls = () => {
+    const rotateStep = Math.PI / 12; // 15°
+    const tiltStep = 4 * Math.PI / 180;
+    document.getElementById('btn-orbit-left').addEventListener('click', () => {
+        map.rotateBy(-rotateStep);
+        updateOrbitUi();
     });
-    document.querySelectorAll('[data-map-point-area]').forEach((cb) => {
-        const area = cb.dataset.mapPointArea;
-        cb.checked = !!state.mapUi.pointAreas?.[area];
-        cb.disabled = !state.mapUi.points;
+    document.getElementById('btn-orbit-right').addEventListener('click', () => {
+        map.rotateBy(rotateStep);
+        updateOrbitUi();
     });
+    document.getElementById('btn-orbit-up').addEventListener('click', () => {
+        map.tiltBy(tiltStep);
+        updateOrbitUi();
+    });
+    document.getElementById('btn-orbit-down').addEventListener('click', () => {
+        map.tiltBy(-tiltStep);
+        updateOrbitUi();
+    });
+    document.getElementById('btn-orbit-auto').addEventListener('click', () => {
+        state.autoRotate = !state.autoRotate;
+        updateOrbitUi();
+    });
+    window.addEventListener('keydown', (event) => {
+        const tag = document.activeElement?.tagName;
+        if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
+        if (event.key === 'ArrowLeft') { map.rotateBy(-rotateStep); updateOrbitUi(); }
+        else if (event.key === 'ArrowRight') { map.rotateBy(rotateStep); updateOrbitUi(); }
+        else if (event.key === 'ArrowUp') { map.tiltBy(tiltStep); updateOrbitUi(); }
+        else if (event.key === 'ArrowDown') { map.tiltBy(-tiltStep); updateOrbitUi(); }
+    });
+    setInterval(() => {
+        if (document.hidden || !state.autoRotate) return;
+        map.rotateBy(0.003);
+        updateOrbitUi();
+    }, 50);
 };
 
-document.querySelectorAll('[data-map-toggle-check]').forEach((cb) => {
-    cb.onchange = () => {
-        const key = cb.dataset.mapToggleCheck;
-        if (!key) return;
-        state.mapUi[key] = cb.checked;
-        if (!state.mapUi.robots && !state.mapUi.points) state.mapUi.route = false;
-        if (!state.mapUi.robots && !state.mapUi.points && !state.mapUi.docks) state.mapUi.labels = false;
+const toolbar = document.getElementById('map-toolbar');
+const workStatus = document.getElementById('work-status');
+const search = document.getElementById('map-search-popover');
+const query = document.getElementById('map-search-input');
+const feedback = document.getElementById('search-feedback');
+
+function syncMapToolbarState() {
+    const layers = getLayers(state.mapUi);
+    for (const button of toolbar.querySelectorAll('[data-map-mode]')) {
+        button.setAttribute('aria-pressed', button.dataset.mapMode === layers.mode);
+    }
+    for (const input of toolbar.querySelectorAll('[data-map-toggle-check]')) {
+        input.checked = layers[input.dataset.mapToggleCheck];
+    }
+    for (const input of toolbar.querySelectorAll('[data-map-point-area]')) {
+        input.checked = layers.pointAreas[input.dataset.mapPointArea];
+    }
+    workStatus.value = layers.workStatus;
+}
+
+function revealFeature(item) {
+    const ui = state.mapUi;
+    const key = { point: 'points', ap: 'aps', work: 'work', route: 'route', robot: 'robots', dock: 'docks', alert: 'alerts' }[item.kind];
+    if (item.area) ui.pointAreas[item.area] = true;
+    if (item.kind === 'work' && ui.workStatus !== item.state) ui.workStatus = 'all';
+    if (!visibleFeatures([item], ui).length) {
+        ui[key] = true;
+        if (!getLayers(ui)[key]) ui.mode = 'all';
+    }
+    syncMapToolbarState();
+}
+
+function locateFeature(id) {
+    const item = siteFeatures().find(feature => feature.id === id);
+    if (!item || !projectSite(item.coords, false)) return false;
+    setFocus(item.kind === 'point' ? 'inspectionPoint' : item.kind, item.id);
+    return true;
+}
+
+function refreshFilters() {
+    syncMapToolbarState();
+    if (state.viewMode === 'focus' && !visibleFeatures(siteFeatures(), state.mapUi).some(item => item.id === state.lastClick.id)) {
+        setFocus('all', 'global');
+    } else updateMapLayers();
+}
+
+for (const button of toolbar.querySelectorAll('[data-map-mode]')) {
+    button.onclick = () => {
+        const ui = state.mapUi;
+        ui.mode = button.dataset.mapMode;
+        if (ui.mode !== 'work') ui.route = ui.points = true;
+        if (ui.mode !== 'patrol') ui.work = ui.zones = true;
         syncMapToolbarState();
-        updateMapLayers();
-    };
-});
-document.querySelectorAll('[data-map-point-area]').forEach((cb) => {
-    cb.onchange = () => {
-        const area = cb.dataset.mapPointArea;
-        if (!area) return;
-        state.mapUi.pointAreas[area] = cb.checked;
-        if (!Object.values(state.mapUi.pointAreas).some(Boolean)) {
-            state.mapUi.pointAreas[area] = true;
-            cb.checked = true;
-        }
-        updateMapLayers();
-    };
-});
-
-if (displayControlBtn && displayControlPopover) {
-    displayControlBtn.onclick = (e) => {
-        e.stopPropagation();
-        displayControlPopover.classList.toggle('open');
-        mapSearchPopover?.classList.remove('open');
+        setFocus('all', 'global');
+        openPopover();
     };
 }
-if (mapSearchBtn && mapSearchPopover) {
-    mapSearchBtn.onclick = (e) => {
-        e.stopPropagation();
-        mapSearchPopover.classList.toggle('open');
-        displayControlPopover?.classList.remove('open');
-        mapSearchInput?.focus();
-    };
-}
-
-const handleMapSearch = () => {
-    const kw = (mapSearchInput?.value || '').trim().toLowerCase();
-    const t = mapSearchType?.value || 'all';
-    if (!kw) return;
-    const matchRobot = () => DATA.robots.find((r) => `${r.id} ${r.task}`.toLowerCase().includes(kw));
-    const allPoints = getAllInspectionPoints();
-    const matchPoint = () => allPoints.find((p) => `${p.id} ${p.name}`.toLowerCase().includes(kw));
-    const matchAp = () => DATA.apDevices.find((ap) => `${ap.id} ${ap.name}`.toLowerCase().includes(kw));
-    const matchDock = () => DATA.docks.find((d) => `${d.id} ${d.name}`.toLowerCase().includes(kw));
-    let hit = null;
-    if (t === 'robot') hit = { type: 'robot', data: matchRobot() };
-    if (t === 'point') hit = { type: 'inspectionPoint', data: matchPoint() };
-    if (t === 'ap') hit = { type: 'ap', data: matchAp() };
-    if (t === 'dock') hit = { type: 'dock', data: matchDock() };
-    if (t === 'all') {
-        const robot = matchRobot();
-        const point = matchPoint();
-        const ap = matchAp();
-        const dock = matchDock();
-        if (robot) hit = { type: 'robot', data: robot };
-        else if (point) hit = { type: 'inspectionPoint', data: point };
-        else if (ap) hit = { type: 'ap', data: ap };
-        else if (dock) hit = { type: 'dock', data: dock };
-    }
-    if (hit?.data?.id) {
-        if (hit.type === 'ap') {
-            map.easeTo({ center: hit.data.coords, zoom: 19, pitch: 0, bearing: 0 });
-            setTimeout(() => showApPopup(hit.data.id), 320);
-        } else {
-            setFocus(hit.type, hit.data.id, { instantPopup: hit.type === 'robot' });
-        }
-        mapSearchPopover?.classList.remove('open');
-    }
+toolbar.addEventListener('change', event => {
+    const input = event.target;
+    const { mapToggleCheck: key, mapPointArea: area } = input.dataset;
+    const ui = state.mapUi;
+    if (key) {
+        const effective = getLayers(ui);
+        effective[key] = input.checked;
+        if (input.checked && !getLayers(effective)[key]) effective.mode = 'all';
+        state.mapUi = effective;
+    } else if (area) ui.pointAreas[area] = input.checked;
+    else if (input === workStatus) {
+        ui.workStatus = input.value;
+        if (ui.mode === 'patrol') ui.mode = 'all';
+        if (!ui.work && !ui.zones) ui.work = ui.zones = true;
+    } else return;
+    refreshFilters();
+});
+document.getElementById('layers-default').onclick = () => {
+    state.mapUi = defaultLayers();
+    refreshFilters();
 };
+document.getElementById('btn-reset-view').onclick = () => setFocus('all', 'global');
 
-if (mapSearchSubmit) mapSearchSubmit.onclick = (e) => { e.stopPropagation(); handleMapSearch(); };
-if (mapSearchInput) {
-    mapSearchInput.onkeydown = (e) => {
-        if (e.key === 'Enter') handleMapSearch();
-    };
+function openPopover(target) {
+    for (const button of toolbar.querySelectorAll('[aria-controls]')) {
+        const popover = document.getElementById(button.getAttribute('aria-controls'));
+        const show = button === target && !popover.classList.contains('open');
+        button.setAttribute('aria-expanded', show);
+        popover.classList.toggle('open', show);
+        if (show) {
+            closeMapPopup();
+            feedback.textContent = '';
+            if (popover === search) query.focus();
+        }
+    }
 }
-document.addEventListener('click', (e) => {
-    if (!displayControlPopover?.contains(e.target) && e.target !== displayControlBtn) {
-        displayControlPopover?.classList.remove('open');
+for (const button of toolbar.querySelectorAll('[aria-controls]')) button.onclick = () => openPopover(button);
+function handleMapSearch(event) {
+    event.preventDefault();
+    const hit = searchSite(siteFeatures(), document.getElementById('map-search-type').value, query.value);
+    if (!hit) {
+        feedback.textContent = query.value.trim() ? '未找到匹配的地图对象' : '请输入名称、编号或作业票号';
+        return;
     }
-    if (!mapSearchPopover?.contains(e.target) && e.target !== mapSearchBtn) {
-        mapSearchPopover?.classList.remove('open');
+    if (!locateFeature(hit.id)) {
+        feedback.textContent = '该对象暂无有效位置';
+        return;
     }
+    openPopover();
+}
+search.onsubmit = handleMapSearch;
+query.oninput = () => { feedback.textContent = ''; };
+document.addEventListener('click', event => {
+    if (!toolbar.contains(event.target)) openPopover();
 });
+document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    openPopover();
+    closeMapPopup();
+});
+initLeadershipDateFilter();
 syncMapToolbarState();
+initOrbitControls();
 
-// ==== 4. Map Init ====
-map.on('load', () => {
-    const panMarginLng = 0.0024;
-    const panMarginLat = 0.0016;
-    map.setMaxBounds([
-        [SITE_VIEW_BOUNDS[0][0] - panMarginLng, SITE_VIEW_BOUNDS[0][1] - panMarginLat],
-        [SITE_VIEW_BOUNDS[1][0] + panMarginLng, SITE_VIEW_BOUNDS[1][1] + panMarginLat]
-    ]);
-    map.jumpTo(DEFAULT_VIEW);
-
-    const buildFactoryGeojson = () => {
-        const features = [];
-        const createCylinder = (cx, cy, r, h, color) => {
-            const pts = [];
-            for (let i = 0; i <= 32; i++) { const ang = (i / 32) * Math.PI * 2; pts.push([cx + Math.cos(ang) * r, cy + Math.sin(ang) * r * 0.85]); }
-            features.push({ type: 'Feature', properties: { height: h, color }, geometry: { type: 'Polygon', coordinates: [pts] } });
-        };
-
-        const baseColor = '#1B2430'; const wingColor = '#222d3d';
-        features.push({ type: 'Feature', properties: { height: 45, color: baseColor }, geometry: { type: 'Polygon', coordinates: [[[121.4730, 31.2325], [121.4750, 31.2325], [121.4750, 31.2295], [121.4730, 31.2295], [121.4730, 31.2325]]] } });
-        features.push({ type: 'Feature', properties: { height: 30, color: wingColor }, geometry: { type: 'Polygon', coordinates: [[[121.4715, 31.2315], [121.4730, 31.2315], [121.4730, 31.2305], [121.4715, 31.2305], [121.4715, 31.2315]]] } });
-        features.push({ type: 'Feature', properties: { height: 30, color: wingColor }, geometry: { type: 'Polygon', coordinates: [[[121.4750, 31.2315], [121.4765, 31.2315], [121.4765, 31.2305], [121.4750, 31.2305], [121.4750, 31.2315]]] } });
-
-        for (let i = 0; i < 6; i++) {
-            const h = 15 + (Math.sin(i) * 5); const x = 121.4700 + (i * 0.0018);
-            features.push({ type: 'Feature', properties: { height: h, color: '#1A212D' }, geometry: { type: 'Polygon', coordinates: [[[x, 31.2285], [x + 0.0012, 31.2285], [x + 0.0012, 31.2275], [x, 31.2275], [x, 31.2285]]] } });
-        }
-        createCylinder(121.4765, 31.2290, 0.0004, 25, '#28364A'); createCylinder(121.4775, 31.2290, 0.0004, 25, '#28364A');
-        createCylinder(121.4765, 31.2280, 0.0004, 25, '#28364A'); createCylinder(121.4775, 31.2280, 0.0004, 25, '#28364A');
-
-        for (let j = 0; j < 4; j++) {
-            const y = 31.2340 + (j * 0.0008);
-            features.push({ type: 'Feature', properties: { height: 8, color: '#131e2b' }, geometry: { type: 'Polygon', coordinates: [[[121.4720, y], [121.4760, y], [121.4760, y + 0.0005], [121.4720, y + 0.0005], [121.4720, y]]] } });
-        }
-        return { type: 'FeatureCollection', features };
-    };
-
-    map.addSource('factory-buildings', { type: 'geojson', data: buildFactoryGeojson() });
-    map.addSource('site-background', {
-        type: 'image',
-        url: 'safety-dashboard/assets/site-map.png',
-        coordinates: SITE_IMAGE_COORDS
-    });
-    map.addSource('business-layers', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-    map.addSource('patrol-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-
-    const size = 60;
-    const pulsingDot = {
-        width: size, height: size, data: new Uint8Array(size * size * 4),
-        onAdd: function () { const cv = document.createElement('canvas'); cv.width = this.width; cv.height = this.height; this.ctx = cv.getContext('2d'); },
-        render: function () {
-            const dur = 2000; const t = (performance.now() % dur) / dur;
-            const r = (size / 2) * 0.2; const outR = (size / 2) * 0.6 * t + r; const ctx = this.ctx;
-            ctx.clearRect(0, 0, this.width, this.height);
-            ctx.beginPath(); ctx.arc(this.width / 2, this.height / 2, outR, 0, Math.PI * 2); ctx.fillStyle = `rgba(239, 68, 68, ${0.6 - t * 0.6})`; ctx.fill();
-            ctx.beginPath(); ctx.arc(this.width / 2, this.height / 2, r, 0, Math.PI * 2); ctx.fillStyle = '#EF4444'; ctx.fill();
-            this.data = ctx.getImageData(0, 0, this.width, this.height).data; map.triggerRepaint(); return true;
-        }
-    };
-    map.addImage('pulsing-dot', pulsingDot, { pixelRatio: 2 });
-
-    // Custom CAR icon logic
-    const carSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="#C5A87B" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 16H9m10 0h3v-3.15a1 1 0 0 0-.84-.99L16 11l-2.7-3.6a2 2 0 0 0-1.6-.8H6a2 2 0 0 0-2 2.2l.4 4.2-.8.6V16h3M4 16h5m10 0a2 2 0 1 0-4 0 2 2 0 0 0 4 0zm-10 0a2 2 0 1 0-4 0 2 2 0 0 0 4 0z"/></svg>`;
-    const carImg = new Image();
-    carImg.onload = () => {
-        if (!map.hasImage('car-icon')) {
-            map.addImage('car-icon', carImg);
-        }
-        // Ensure robot symbols appear on first screen after icon is ready.
-        renderAll();
-    };
-    carImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(carSvg);
-
-    map.addSource('alerts', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-
-    // Layers Extrusion n Paths
-    map.addLayer({ 'id': 'site-background-layer', 'type': 'raster', 'source': 'site-background', 'paint': { 'raster-opacity': 1 } });
-    map.addLayer({ 'id': 'factory-ground', 'type': 'fill', 'source': 'factory-buildings', 'paint': { 'fill-color': '#000000', 'fill-opacity': 0 } });
-    map.addLayer({ 'id': 'factory-3d-buildings', 'source': 'factory-buildings', 'type': 'fill-extrusion', 'paint': { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'height'], 'fill-extrusion-opacity': 0 } });
-    map.addLayer({ 'id': 'route-backbone', 'type': 'line', 'source': 'patrol-paths', 'filter': ['==', 'type', 'backbone'], 'paint': { 'line-color': '#3b4b5e', 'line-width': 1, 'line-opacity': 0.5 } });
-    map.addLayer({ 'id': 'route-plan-all', 'type': 'line', 'source': 'patrol-paths', 'filter': ['==', 'type', 'plan-all'], 'paint': { 'line-color': '#8CA0B9', 'line-width': 1.6, 'line-dasharray': [1, 2.2], 'line-opacity': 0.45 } });
-    map.addLayer({ 'id': 'route-active', 'type': 'line', 'source': 'patrol-paths', 'filter': ['==', 'type', 'active'], 'paint': { 'line-color': '#C5A87B', 'line-width': 3.2, 'line-opacity': 0.9 } });
-    map.addLayer({ 'id': 'route-future', 'type': 'line', 'source': 'patrol-paths', 'filter': ['==', 'type', 'future'], 'paint': { 'line-color': '#C5A87B', 'line-width': 2.4, 'line-dasharray': [1, 2.4], 'line-opacity': 0.7 } });
-    map.addLayer({ 'id': 'route-target', 'type': 'line', 'source': 'patrol-paths', 'filter': ['==', 'type', 'target-line'], 'paint': { 'line-color': '#C5A87B', 'line-width': 2, 'line-dasharray': [2, 4], 'line-opacity': 0.6 } });
-
-    // Nodes - larger click targets
-    map.addLayer({
-        'id': 'pts-target',
-        'type': 'circle',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'target'],
-        'paint': {
-            'circle-color': ['match', ['get', 'status'], 'warn', '#EF4444', 'danger', '#EF4444', 'pending', '#3B82F6', 'running', '#10B981', 'completed', '#10B981', '#C5A87B'],
-            'circle-radius': 8,
-            'circle-stroke-width': 3,
-            'circle-stroke-color': '#ffffff',
-            'circle-opacity': 0.95
-        }
-    });
-    map.addLayer({
-        'id': 'pts-target-hit',
-        'type': 'circle',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'target'],
-        'paint': {
-            'circle-radius': 18,
-            'circle-color': '#000000',
-            'circle-opacity': 0.001
-        }
-    });
-    map.addLayer({
-        'id': 'pts-ap',
-        'type': 'circle',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'ap'],
-        'paint': {
-            'circle-color': ['match', ['get', 'status'], 'danger', '#EF4444', 'warn', '#EF4444', '#10B981'],
-            'circle-radius': 8,
-            'circle-stroke-width': 3,
-            'circle-stroke-color': '#ffffff',
-            'circle-opacity': 0.95
-        }
-    });
-    map.addLayer({
-        'id': 'pts-ap-hit',
-        'type': 'circle',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'ap'],
-        'paint': {
-            'circle-radius': 18,
-            'circle-color': '#000000',
-            'circle-opacity': 0.001
-        }
-    });
-    map.addLayer({ 'id': 'pts-dock', 'type': 'circle', 'source': 'business-layers', 'filter': ['==', 'type', 'dock'], 'paint': { 'circle-color': ['match', ['get', 'status'], 'charging', '#C5A87B', '#6B8EAD'], 'circle-radius': 9, 'circle-opacity': 0.92, 'circle-stroke-width': 3, 'circle-stroke-color': '#05080E' } });
-    map.addLayer({
-        'id': 'pts-robot-hit',
-        'type': 'circle',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'robot'],
-        'paint': {
-            'circle-radius': 18,
-            'circle-color': '#000000',
-            'circle-opacity': 0.001
-        }
-    });
-    map.addLayer({ 'id': 'pts-robot', 'type': 'symbol', 'source': 'business-layers', 'filter': ['==', 'type', 'robot'], 'layout': { 'icon-image': 'car-icon', 'icon-size': ['case', ['==', ['get', 'id'], state.currentRobotId], 1.5, 1.0], 'icon-allow-overlap': true } });
-    map.addLayer({
-        'id': 'pts-target-label',
-        'type': 'symbol',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'target'],
-        'layout': {
-            'text-field': ['get', 'labelText'],
-            'text-size': 10.5,
-            'text-offset': [0, 1.35],
-            'text-anchor': 'top',
-            'text-allow-overlap': true
-        },
-        'paint': {
-            'text-color': '#E2E8F0',
-            'text-halo-color': 'rgba(5,8,14,0.95)',
-            'text-halo-width': 1.25
-        }
-    });
-    map.addLayer({
-        'id': 'pts-robot-label',
-        'type': 'symbol',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'robot'],
-        'layout': {
-            'text-field': ['get', 'labelText'],
-            'text-size': 11,
-            'text-offset': [0, 1.4],
-            'text-anchor': 'top',
-            'text-allow-overlap': true
-        },
-        'paint': {
-            'text-color': ['match', ['get', 'bizStatus'], 'charging', '#60A5FA', 'returning', '#F59E0B', 'executing', '#10B981', '#E2E8F0'],
-            'text-halo-color': 'rgba(5,8,14,0.95)',
-            'text-halo-width': 1.2
-        }
-    });
-    map.addLayer({
-        'id': 'pts-dock-label',
-        'type': 'symbol',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'dock'],
-        'layout': {
-            'text-field': ['get', 'labelText'],
-            'text-size': 11,
-            'text-offset': [0, 1.2],
-            'text-anchor': 'top',
-            'text-allow-overlap': true
-        },
-        'paint': {
-            'text-color': '#93C5FD',
-            'text-halo-color': 'rgba(5,8,14,0.95)',
-            'text-halo-width': 1
-        }
-    });
-    map.addLayer({
-        'id': 'pts-ap-label',
-        'type': 'symbol',
-        'source': 'business-layers',
-        'filter': ['==', 'type', 'ap'],
-        'layout': {
-            'text-field': ['get', 'labelText'],
-            'text-size': 10.5,
-            'text-offset': [0, 1.35],
-            'text-anchor': 'top',
-            'text-allow-overlap': true
-        },
-        'paint': {
-            'text-color': '#E2E8F0',
-            'text-halo-color': 'rgba(5,8,14,0.95)',
-            'text-halo-width': 1.2
-        }
-    });
-    map.addLayer({ 'id': 'layer-with-pulsing-dot', 'type': 'symbol', 'source': 'alerts', 'layout': { 'icon-image': 'pulsing-dot', 'icon-allow-overlap': true } });
-
-
-    // Events - with debug logging
-    let lastLayerClickAt = 0;
-    let suppressMapClickUntil = 0;
-    const shouldIgnoreMapClick = () => Date.now() < suppressMapClickUntil;
-
-    // Keep middle map draggable with left mouse button.
-    map.dragPan.enable();
-    map.on('dragstart', () => {
-        suppressMapClickUntil = Date.now() + 240;
-        map.getCanvas().style.cursor = 'grabbing';
-    });
-    map.on('dragend', () => {
-        suppressMapClickUntil = Date.now() + 240;
-        map.getCanvas().style.cursor = '';
-    });
-    map.on('mousedown', (e) => {
-        if (e.originalEvent?.button === 0) {
-            map.getCanvas().style.cursor = 'grabbing';
-        }
-    });
-    map.on('mouseup', () => {
-        map.getCanvas().style.cursor = '';
-    });
-
-    map.on('click', 'pts-robot-hit', (e) => {
-        if (shouldIgnoreMapClick()) return;
-        lastLayerClickAt = Date.now();
-        e.preventDefault();
-        const id = e.features[0].properties.id;
-        console.log('[MAP] Robot clicked:', id);
-        setFocus('robot', id, { instantPopup: true });
-    });
-    map.on('click', 'pts-dock', (e) => {
-        if (shouldIgnoreMapClick()) return;
-        lastLayerClickAt = Date.now();
-        e.preventDefault();
-        const id = e.features[0].properties.id;
-        console.log('[MAP] Dock clicked:', id);
-        setFocus('dock', id);
-    });
-    map.on('click', 'pts-target-hit', (e) => {
-        if (shouldIgnoreMapClick()) return;
-        lastLayerClickAt = Date.now();
-        e.preventDefault();
-        const pointId = e.features[0].properties.id;
-        console.log('[MAP] Target clicked:', pointId, e.features[0].properties);
-        if (pointId) {
-            setFocus('inspectionPoint', pointId);
-        } else {
-            const coords = e.features[0].geometry.coordinates;
-            setFocus('node', coords.join(','));
-        }
-    });
-    map.on('click', 'pts-ap-hit', (e) => {
-        if (shouldIgnoreMapClick()) return;
-        lastLayerClickAt = Date.now();
-        e.preventDefault();
-        const apId = e.features[0].properties.id;
-        if (apId) {
-            showApPopup(apId);
-        }
-    });
-    map.on('click', 'layer-with-pulsing-dot', (e) => {
-        if (shouldIgnoreMapClick()) return;
-        lastLayerClickAt = Date.now();
-        e.preventDefault();
-        console.log('[MAP] Alert clicked:', e.features[0].properties.id);
-        if (!focusAlertPoint(e.features[0].properties.id)) {
-            setFocus('all', 'global');
-        }
-    });
-    // Fallback: query rendered features around click to avoid occasional layer event misses.
-    map.on('click', (e) => {
-        if (shouldIgnoreMapClick()) return;
-        if (Date.now() - lastLayerClickAt < 80) return;
-        const feats = map.queryRenderedFeatures(e.point, {
-            layers: ['pts-target-hit', 'pts-target', 'pts-ap-hit', 'pts-ap', 'pts-robot-hit', 'pts-dock', 'layer-with-pulsing-dot']
-        });
-        if (!feats?.length) {
-            const nearestPointId = getNearestInspectionPointId([e.lngLat.lng, e.lngLat.lat]);
-            if (nearestPointId && state.mapUi.points) {
-                const allPoints = getAllInspectionPoints();
-                const targetPoint = allPoints.find((p) => p.id === nearestPointId);
-                const area = getPointAreaKey(targetPoint);
-                if (!state.mapUi.pointAreas?.[area]) return;
-                setFocus('inspectionPoint', nearestPointId);
-            }
-            return;
-        }
-        const f = feats[0];
-        const p = f.properties || {};
-        if (p.type === 'robot' && p.id) {
-            setFocus('robot', p.id, { instantPopup: true });
-            return;
-        }
-        if (p.type === 'dock' && p.id) {
-            setFocus('dock', p.id);
-            return;
-        }
-        if (p.type === 'target' && p.id) {
-            setFocus('inspectionPoint', p.id);
-            return;
-        }
-        if (p.type === 'ap' && p.id) {
-            showApPopup(p.id);
-            return;
-        }
-        if (p.id) {
-            focusAlertPoint(p.id);
-        }
-    });
-
-    map.on('mouseenter', 'pts-robot-hit', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'pts-robot-hit', () => { map.getCanvas().style.cursor = ''; });
-    map.on('mouseenter', 'pts-robot', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'pts-robot', () => { map.getCanvas().style.cursor = ''; });
-    map.on('mouseenter', 'pts-dock', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'pts-dock', () => { map.getCanvas().style.cursor = ''; });
-    map.on('mouseenter', 'pts-target-hit', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'pts-target-hit', () => { map.getCanvas().style.cursor = ''; });
-    map.on('mouseenter', 'pts-ap-hit', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'pts-ap-hit', () => { map.getCanvas().style.cursor = ''; });
-
+function initEvidence() {
     // Zoom UI
     const zoomBtn = document.getElementById('btn-zoom-evi');
     if (zoomBtn) {
@@ -3242,7 +3126,6 @@ map.on('load', () => {
         };
     }
 
-    applyMapUiVisibility();
     document.getElementById('main-evi-frame') && (document.getElementById('main-evi-frame').onclick = () => {
         const mock = document.getElementById('evidence-mock');
         const img = mock?.style.backgroundImage?.replace(/^url\(["']?/, '').replace(/["']?\)$/, '');
@@ -3257,14 +3140,36 @@ map.on('load', () => {
         });
     });
 
-    // Initial render
-    renderAll();
-    // Stabilize first-screen data painting (lines/points/icons) after style settles.
-    map.once('idle', () => renderAll());
-    setTimeout(() => renderAll(), 300);
-});
+}
+initEvidence();
 
-setInterval(() => {
+const DESIGN_WIDTH = 1920;
+const DESIGN_HEIGHT = 1080;
+const fitScreen = () => {
+    const screen = document.getElementById('screen');
+    if (!screen) return;
+    // Keep the 1920×1080 (16:9) design proportions: scale uniformly. The canvas
+    // then grows on the leftover axis (flex-panels absorb it) so it still
+    // fills the window edge-to-edge without letterbox bars.
+    const scale = Math.min(window.innerWidth / DESIGN_WIDTH, window.innerHeight / DESIGN_HEIGHT);
+    screen.style.width = `${window.innerWidth / scale}px`;
+    screen.style.height = `${window.innerHeight / scale}px`;
+    screen.style.transform = `scale(${scale})`;
+};
+window.addEventListener('resize', fitScreen);
+fitScreen();
+
+renderAll();
+initAlertCarousel();
+
+const tickClock = () => {
     const now = new Date();
     document.getElementById('clock').innerText = now.toTimeString().split(' ')[0];
-}, 1000);
+    const dateEl = document.getElementById('clock-date');
+    if (dateEl) {
+        const week = '日一二三四五六'[now.getDay()];
+        dateEl.innerText = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} 周${week}`;
+    }
+};
+tickClock();
+setInterval(tickClock, 1000);
