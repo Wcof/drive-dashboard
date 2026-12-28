@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { ELEVATION, FLAT_DEPTH, YAW, projectSite, siteCoord } from "../safety-dashboard/site-model.js";
+import { DEPTH, ELEVATION, FLAT_DEPTH, YAW, projectSite, siteCoord } from "../safety-dashboard/site-model.js";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const html = read("../safety-dashboard.html");
@@ -11,6 +11,7 @@ const mapCss = read("../safety-dashboard/site-map.css");
 const commandCss = read("../safety-dashboard/command.css");
 const siteMap = read("../safety-dashboard/site-map.js");
 const siteScene = read("../safety-dashboard/site-scene.js");
+const siteModel = read("../safety-dashboard/site-model.js");
 const standalone = read("../standalone.html");
 
 test("command screen uses the renamed blocks and merged device-status block", () => {
@@ -20,11 +21,14 @@ test("command screen uses the renamed blocks and merged device-status block", ()
     "作业看护",
     "边巡边检",
     "装置情况",
-    "业务预留",
+    "演示数据",
     "四轮 / 挂轨",
   ].forEach((label) => assert.match(html, new RegExp(label)));
 
   [
+    "command-summary",
+    "critical-alerts",
+    "snapshot-time",
     "robot-body-kpis",
     "robot-body-list",
     "guard-summary",
@@ -43,6 +47,19 @@ test("command screen uses the renamed blocks and merged device-status block", ()
   ["机器人本体", "看护任务", "业务本体", "参考工厂", "大为制氨", "overview-panel", "ontology-panel", "alarm-overview", "business-ontology"]
     .forEach((stale) => assert.doesNotMatch(html, new RegExp(stale)));
   ["参考工厂", "业务本体", "机器人本体", "看护任务"].forEach((stale) => assert.doesNotMatch(app, new RegExp(stale)));
+});
+
+test("command KPIs distinguish safety signals, evidence, snapshots and dispatch availability", () => {
+  for (const label of ["未闭环严重告警", "有效巡检率", "待补检与核验", "正在看护", "可调度机器人"]) {
+    assert.ok(app.includes(label));
+  }
+  for (const label of ["园区天气", "连续安全天数", "业务预留"]) assert.ok(!html.includes(label));
+  assert.doesNotMatch(app, /气体压力突降|robot\.online !== false/);
+  assert.ok(app.includes("压力表读数失败"));
+  assert.ok(app.includes("target: item.linkedTaskId"));
+  assert.ok(app.includes("method: 'daily', linkedTaskId: 'T-02'"));
+  assert.ok(app.includes("category: 'capture'"));
+  assert.ok(app.includes("isOpenAlert(alert)"));
 });
 
 test("dashboard data drives 四轮/挂轨 patrol schedules and guard schedule windows", () => {
@@ -104,16 +121,16 @@ test("plant status merges alarm overview with GDS/SIS/CDS remote-vs-robot compar
     assert.match(app, new RegExp(token));
     assert.match(commandCss, new RegExp(`\\.${token}`));
   });
-  assert.match(app, /const renderDeviceSituation = \(\) =>/);
-  assert.match(app, /alerts\.filter\(\(a\) => a\.level === 'danger'\)\.length/);
-  assert.match(app, /classifyRiskCategory\(alert\)/);
-  assert.match(app, /item\.system\.toLowerCase\(\)/);
+  assert.ok(app.includes("const renderDeviceSituation = ({ alerts })"));
+  assert.ok(app.includes("alerts.open.filter(alert => classifyRiskCategory(alert)"));
+  assert.ok(app.includes("compareSamples(item)"));
+  assert.ok(app.includes("showSampleDetail(btn.dataset.unit, btn.dataset.system)"));
   assert.match(app, /空分装置/);
   assert.match(app, /合成装置/);
-  assert.match(commandCss, /\.ds-ov-bars\s*\{[^}]*grid-template-columns:\s*1fr 1fr/s);
+  assert.ok(commandCss.includes("grid-template-columns: repeat(5, 1fr)"));
 });
 
-test("edge-inspection warnings paginate, auto-rotate and scroll when more than three exist", () => {
+test("critical alarms stay outside the scrollable three-item carousel", () => {
   ["A-04", "A-05", "A-06"].forEach((id) => assert.match(app, new RegExp(`id: '${id}'`)));
   assert.match(app, /const ALERT_PAGE_SIZE = 3;/);
   assert.match(app, /const initAlertCarousel = \(\) =>/);
@@ -125,14 +142,16 @@ test("edge-inspection warnings paginate, auto-rotate and scroll when more than t
   assert.match(app, /listEl\.scrollTo\(\{ top/);
   assert.match(app, /alertCarouselPauseUntil/);
   assert.match(app, /data-alert-page/);
-  assert.match(commandCss, /\.side-alert\s*\{[^}]*height:\s*62px/s);
-  assert.match(commandCss, /\.side-alert-list\s*\{[^}]*scroll-snap-type:\s*y proximity/s);
-  assert.match(commandCss, /\.side-alert-viewport\.is-multipage\s+\.side-alert-fade/);
+  assert.ok(app.includes("pinned.innerHTML = critical.slice(0, 3).map(alertRow)"));
+  assert.ok(app.includes("others.slice(i, i + ALERT_PAGE_SIZE)"));
+  assert.ok(app.includes("state.alertCarouselPaused"));
+  assert.ok(commandCss.includes("scroll-snap-type: y mandatory"));
+  assert.ok(html.indexOf('id="critical-alerts"') < html.indexOf('id="side-alert-viewport"'));
   assert.match(commandCss, /\.sap-dot\.is-active/);
 });
 
 test("guard schedule is a per-robot time calendar, not one shared strip", () => {
-  ["guard-calendar", "今日看护排期", "车辆"].forEach((token) => {
+  ["guard-calendar", "当日看护排期", "车辆"].forEach((token) => {
     assert.match(`${html}\n${app}`, new RegExp(token));
   });
   ["gc-head", "gc-axis", "gc-rows", "gc-track", "gc-task"].forEach((token) => assert.match(app, new RegExp(token)));
@@ -214,6 +233,49 @@ test("dashboard reuses the local map asset and local Three.js build", () => {
   assert.ok(Math.abs(FLAT_DEPTH / 1000 - 1558 / 2690) < 1e-6);
 });
 
+test("the 3D model, photo and dashboard use the same plan coordinates", () => {
+  assert.equal(DEPTH, FLAT_DEPTH);
+  assert.match(siteModel, /export const SITE_POLYGON = \[/);
+  assert.match(siteScene, /ExtrudeGeometry/);
+  assert.match(siteScene, /CanvasTexture/);
+  ["NORTH_ROAD", "SOUTH_ROAD", "EAST_RACK", "RACK_HEIGHT"].forEach(name => {
+    assert.ok(siteModel.includes(name));
+    assert.ok(app.includes(name));
+  });
+  ["磷酸铁合成车间", "空分装置", "循环水站", "氧化一线", "成品库", "废水处理"].forEach((label) =>
+    assert.match(siteModel, new RegExp(label)));
+  assert.match(app, /'IP-E3': north/);
+  assert.match(app, /'IP-E5': north/);
+  assert.match(app, /'IP-B1': south/);
+  assert.match(app, /'IP-B3': south/);
+  assert.match(app, /coords: rackPatrol.robotCoords/);
+  assert.doesNotMatch(app, /applySiteLayout/);
+  assert.match(siteMap, /route-rail/);
+  assert.match(mapCss, /\.site-pin\[hidden\]\s*\{ display: none/);
+});
+
+test("opening a route or point refreshes its actual timeline and keeps elevated waypoints", () => {
+  assert.ok(app.includes("if (visible) renderTimeline();"));
+  assert.ok(app.includes("const nodes = t.timeline.nodes.map("));
+  assert.ok(app.includes("waypoint: node.coords"));
+  assert.ok(siteMap.includes("project(waypoint)"));
+  assert.ok(siteMap.includes("route-waypoint"));
+  assert.ok(app.includes("ui[key] = true;"));
+  assert.ok(app.includes("state.autoRotate = false;"));
+});
+
+test("3D buildings carry Chinese name captions like the 2D photo", () => {
+  ["磷酸铁合成车间", "空分装置", "循环水站", "氧化一线", "成品库", "总变电站", "尾气处理系统", "备品备件库二"]
+    .forEach((name) => assert.match(siteModel, new RegExp(name)));
+  assert.match(html, /id="building-labels"/);
+  assert.match(siteMap, /placeBuildingLabels/);
+  assert.match(siteMap, /buildingLabels = labelSpecs\.map/);
+  assert.match(siteModel, /export const LANDMARKS = \[/);
+  assert.match(siteMap, /!flat && layers\.labels/);
+  assert.match(mapCss, /\.building-label\s*\{/);
+  assert.match(html, /data-map-toggle-check="labels"/);
+});
+
 test("command styles use the existing theme tokens and retain modal styles", () => {
   ["--accent-titan", "--accent-smog"].forEach((token) => assert.match(css, new RegExp(token)));
   ["control-modal-content", "bottom-timeline"].forEach((token) => assert.match(css, new RegExp(token)));
@@ -223,6 +285,7 @@ test("command styles use the existing theme tokens and retain modal styles", () 
 });
 
 test("standalone entry is a classic script build so file:// works without a server", () => {
+  assert.equal(standalone, html.replace('type="module" src="safety-dashboard/app.js"', 'src="safety-dashboard/bundle.js"'));
   assert.match(standalone, /<script src="safety-dashboard\/bundle\.js"><\/script>/);
   assert.doesNotMatch(standalone, /type="module"/);
   assert.ok(existsSync(new URL("../safety-dashboard/bundle.js", import.meta.url)));

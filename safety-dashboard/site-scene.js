@@ -1,123 +1,264 @@
 import {
     WebGLRenderer, Scene, OrthographicCamera, DirectionalLight, HemisphereLight,
-    MeshLambertMaterial, BoxGeometry, CylinderGeometry, InstancedMesh, Matrix4, Color
+    MeshLambertMaterial, BoxGeometry, CylinderGeometry, InstancedMesh, Matrix4,
+    Color, Shape, ShapeGeometry, ExtrudeGeometry, Mesh, CanvasTexture, SRGBColorSpace
 } from './vendor/three.js';
-import { DEPTH, ELEVATION, YAW } from './site-model.js';
+import {
+    BUILDINGS, DEPTH, ELEVATION, LAWNS, NORTH_ROAD, PIPE_RACKS, PLAN_HEIGHT,
+    PLAN_UNIT, PLAN_WIDTH, RACK_HEIGHT, SITE_POLYGON, SOUTH_ROAD, YAW
+} from './site-model.js';
 
-// Positions use thousandths of the site plan. Heights and dimensions use scene units.
+// Rebuilt from the uploaded 2690×1558 site plan. A locally drawn ground layer
+// avoids baked-in text and file:// image texture restrictions in the offline build.
+const toX = x => (x - PLAN_WIDTH / 2) * PLAN_UNIT;
+const toZ = y => (y - PLAN_HEIGHT / 2) * PLAN_UNIT;
+const pixels = ([u, v]) => [u * PLAN_WIDTH, v * PLAN_HEIGHT];
+
+function groundTexture() {
+    const surface = document.createElement('canvas');
+    surface.width = PLAN_WIDTH;
+    surface.height = PLAN_HEIGHT;
+    const ctx = surface.getContext('2d');
+    const trace = (points) => {
+        ctx.beginPath();
+        points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    };
+    const stroke = (width, color) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.stroke();
+    };
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = '#506676';
+    ctx.fillRect(0, 0, PLAN_WIDTH, PLAN_HEIGHT);
+    for (const area of LAWNS) {
+        trace(area.map(pixels));
+        ctx.closePath();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = '#42785c';
+        ctx.fillRect(0, 0, PLAN_WIDTH, PLAN_HEIGHT);
+        ctx.fillStyle = 'rgba(168,210,144,.08)';
+        for (let x = 0; x < PLAN_WIDTH; x += 116) ctx.fillRect(x, 0, 58, PLAN_HEIGHT);
+        ctx.restore();
+        stroke(8, '#2b5f4c');
+    }
+    // Perimeter, entrances, connecting streets and service yards.
+    const roads = [
+        NORTH_ROAD, SOUTH_ROAD,
+        [[541, 1025], [541, 30], [1262, 31], [2255, 38], [2335, 334], [2409, 597], [2567, 595], [2618, 854], [2643, 1510], [2179, 1510]],
+        [[541, 320], [541, 1025], SOUTH_ROAD[2]], [[752, 31], [752, 1025]],
+        [[1262, 31], [1262, 324]], [[1262, 167], [1545, 167], [1545, 31]], [[1545, 167], [1545, 325]],
+        [[1700, 31], [1700, 326]], [[1896, 36], [1896, 327], [2335, 334]],
+        [[2109, 37], [2109, 329]], [[1896, 181], [2109, 182]],
+        [[1895, 711], [1894, 1029]], [[752, 847], [1344, 848]],
+        [[1569, 849], [1895, 851], [2618, 854]], [[2455, 596], [2455, 1511]],
+        [[2127, 851], [2127, 1513], [1894, 1513], [1739, 1513]],
+        [[752, 1558], [752, 1511], [1221, 1513]], [[1894, 1513], [1894, 1558]],
+        [[983, 848], [969, 1512]], [[1222, 848], [1221, 1558]], [[1569, 849], [1569, 1558]],
+        [[1764, 1029], [1764, 1396], [1894, 1396]], [[1221, 1155], [1764, 1155]],
+        [[1221, 1273], [1569, 1273]], [[1221, 1420], [1569, 1420]],
+        [[969, 1201], [1221, 1201]], [[969, 1312], [1221, 1312]],
+        [[1894, 1215], [2055, 1215], [2055, 964], [1894, 964]],
+        [[2179, 1510], [2179, 1195], [2637, 1195]], [[2455, 1044], [2628, 1044]],
+        [[90, 327], [232, 289], [477, 287], [477, 34], [109, 31], [109, 287], [232, 289]],
+        [[234, 33], [234, 289]], [[355, 34], [355, 288]], [[141, 623], [260, 623]],
+        [[189, 842], [252, 835], [252, 695], [465, 695], [465, 1370], [373, 1370], [252, 835]],
+        [[320, 1114], [465, 1114]], [[350, 1230], [465, 1230]]
+    ];
+    for (const [width, color] of [[29, '#a0b5ba'], [25, '#243746'], [1.8, '#dcc894']]) {
+        if (width < 2) ctx.setLineDash([13, 12]);
+        for (const road of roads) {
+            trace(road);
+            stroke(width, color);
+        }
+    }
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#c0d3d4';
+    for (const [x, y] of [[541, 320], [752, 321], [1262, 324], [1896, 327], [752, 847],
+        [752, 1025], [1222, 848], [1222, 1028], [1895, 851], [1894, 1029], [2455, 854]]) {
+        for (let i = -10; i <= 10; i += 5) {
+            ctx.fillRect(x + i, y + 28, 3, 13);
+            ctx.fillRect(x + 28, y + i, 13, 3);
+        }
+    }
+    // Firewater ponds, stormwater basins and office parking.
+    for (const [x, y, w, d, color] of [[439, 1400, 67, 116, '#407e9b'], [2473, 1397, 86, 90, '#42849a'],
+        [2565, 1221, 56, 53, '#5e9c92'], [2565, 1290, 56, 177, '#c6a452']]) {
+        ctx.fillStyle = '#b5ced1';
+        ctx.fillRect(x - 4, y - 4, w + 8, d + 8);
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, w, d);
+    }
+    ctx.fillStyle = '#bdcbd1';
+    for (let i = 0; i < 16; i++) ctx.fillRect(276, 803 + 13 * i, 68, 3);
+    trace(SITE_POLYGON.map(pixels));
+    ctx.closePath();
+    stroke(32, '#265c50');
+    stroke(6, '#7ad2dc');
+    const texture = new CanvasTexture(surface);
+    texture.colorSpace = SRGBColorSpace;
+    return texture;
+}
+
+function buildGround(scene) {
+    const outline = new Shape();
+    SITE_POLYGON.forEach(([u, v], i) => {
+        const x = (u - 0.5) * 1000, z = (v - 0.5) * DEPTH;
+        if (i) outline.lineTo(x, -z);
+        else outline.moveTo(x, -z);
+    });
+    outline.closePath();
+    const base = new ExtrudeGeometry(outline, { depth: 12, bevelEnabled: false });
+    base.rotateX(-Math.PI / 2);
+    const slab = new Mesh(base, new MeshLambertMaterial({ color: 0x29617a }));
+    slab.position.y = -12.2;
+    const surface = new ShapeGeometry(outline);
+    const { position, uv } = surface.attributes;
+    for (let i = 0; i < position.count; i++) {
+        uv.setXY(i, 0.5 + position.getX(i) / 1000, 0.5 + position.getY(i) / DEPTH);
+    }
+    surface.rotateX(-Math.PI / 2);
+    const map = groundTexture();
+    const ground = new Mesh(surface, new MeshLambertMaterial({ map }));
+    ground.receiveShadow = true;
+    scene.add(slab, ground);
+    return () => {
+        map.dispose();
+        for (const mesh of [ground, slab]) {
+            mesh.geometry.dispose();
+            mesh.material.dispose();
+        }
+    };
+}
+
 function buildPark(scene) {
-    const blocks = [];
-    const cylinders = [];
-    const trees = [];
-    function place(group, x, z, base, width, depth, height, color) {
-        const matrix = new Matrix4().makeScale(width, height, depth);
-        matrix.setPosition(x - 500, base + height / 2, (z - 500) * DEPTH / 1000);
+    const releaseGround = buildGround(scene);
+    const blocks = [], drums = [], trees = [];
+    // All horizontal positions and spans use source pixels. Y is model height.
+    function put(group, x, y, base, width, depth, h, color, angle = 0) {
+        const matrix = new Matrix4().makeRotationY(-angle);
+        matrix.scale({ x: width * PLAN_UNIT, y: h, z: depth * PLAN_UNIT });
+        matrix.setPosition(toX(x), base + h / 2, toZ(y));
         group.push({ matrix, color });
     }
-    const box = (...args) => place(blocks, ...args);
-    const drum = (x, z, base, width, height, color) => place(cylinders, x, z, base, width, width, height, color);
-    const edge = 0x50c7ec;
-    const road = 0x193043;
-    const trim = 0x88bedd;
-    const pad = 0x304e63;
-    const steel = 0x54748e;
-    const dark = 0x13263a;
+    const box = (...args) => put(blocks, ...args);
+    const drum = (x, y, base, diameter, h, color) => put(drums, x, y, base, diameter, diameter, h, color);
+    const steel = 0x91a9ba, dark = 0x244359, silver = 0xcad9df, gold = 0xedbb67;
 
-    // Stepped foundation, illuminated perimeter and lane markings.
-    box(500, 500, -32, 914, 662, 12, 0x0d2036);
-    box(500, 500, -20, 912, 660, 2, edge);
-    box(500, 500, -18, 910, 658, 14, 0x234764);
-    box(500, 500, -4, 904, 652, 2, trim);
-    box(500, 500, -2, 900, 648, 2, road);
-    for (const z of [170, 480, 810]) {
-        for (let x = 112; x < 890; x += 20) box(x, z, 0, 10, 1.5, 0.4, trim);
-    }
-    for (const x of [115, 345, 580, 885]) {
-        for (let z = 185; z < 810; z += 25) box(x, z, 0, 1.5, 10, 0.5, trim);
-    }
-    for (const [x, width] of [[230, 190], [462, 193], [732, 263]]) {
-        for (const z of [325, 645]) {
-            box(x, z, 0, width, 202, 1.5, 0x67879b);
-            box(x, z, 1.5, width - 4, 198, 0.7, pad);
+    for (const [u0, v0, u1, v1, h, color, style, name] of BUILDINGS) {
+        const x = (u0 + u1) * PLAN_WIDTH / 2, y = (v0 + v1) * PLAN_HEIGHT / 2;
+        const w = (u1 - u0) * PLAN_WIDTH, d = (v1 - v0) * PLAN_HEIGHT;
+        box(x, y, 0, w + 5, d + 5, 1, dark);
+        box(x, y, 1, w, d, h - 2, steel);
+        for (let level = 5; level < h - 2; level += 7) {
+            box(x, y, level, w + 1, d + 1, 1.9, dark);
         }
-    }
-    for (let i = 0; i < 43; i++) {
-        const height = 12 + (i * 31 % 12);
-        for (const z of [121, 872]) {
-            if (i % 11 === 0) continue;
-            place(trees, 85 + i * 20, z, 0, 14, 14, height, i % 3 ? 0x247579 : 0x33908d);
-        }
-        if (i % 2 === 0) box(86 + i * 20, 902, -14, 14, 1, 4, edge);
-    }
-    for (let z = 160; z < 865; z += 24) {
-        for (const x of [75, 925]) place(trees, x, z, 0, 15, 15, 18, 0x277e7e);
-    }
-
-    function hall(x, z, width, depth, h, roof) {
-        box(x + 6, z + 6, 2.2, width + 8, depth + 8, 0.5, dark);
-        box(x, z, 2.7, width, depth, h, steel);
-        for (let y = 10; y < h - 3; y += 13) {
-            box(x, z, y, width + 1, depth + 1, 6, dark);
-            for (let i = 8; i < width - 5; i += 14) {
-                box(x - width / 2 + i, z + depth / 1.6, y + 1, 9, 2, 3, i % 3 ? edge : trim);
+        box(x, y, h - 1, w + 3, d + 3, 0.8, silver);
+        box(x, y, h - 0.2, w, d, 0.6, color);
+        if (style === 'process') {
+            // Low process decks carry skids, access aisles and exposed vessels.
+            if (name === '循环水站') continue;
+            for (let dx = -w / 2 + 15; dx < w / 2 - 9; dx += 36) {
+                box(x + dx, y, h + 0.4, 18, d * 0.78, 2, dark);
+                for (let dy = -d / 2 + 18; dy < d / 2 - 6; dy += 32) {
+                    drum(x + dx, y + dy, h + 2.4, 13, 3.5, silver);
+                }
             }
-            box(x + width / 2, z, y + 1, 2, depth - 9, 3, 0x3696bb);
-        }
-        box(x, z, h + 3, width + 4, depth + 4, 3, trim);
-        box(x, z, h + 6, width, depth, 1, roof);
-        for (let i = 6; i < width; i += 12) {
-            box(x - width / 2 + i, z, h + 7, 1.5, depth - 3, 1.2, steel);
-        }
-        for (const offset of [-1, 1]) {
-            box(x, z + offset * depth / 3.6, h + 8, width * 0.81, 7, 3, dark);
-            box(x, z + offset * depth / 3.6, h + 11, width * 0.81, 5, 0.5, trim);
-        }
-        for (let i = 15; i < width - 8; i += 24) {
-            box(x - width / 2 + i, z, h + 8, 15, 14, 4, pad);
-            drum(x - width / 2 + i, z, h + 12, 10, 2, 0x9fbccc);
-            drum(x - width / 2 + i, z, h + 14, 7, 1, dark);
+            box(x, y, h + 6, w * 0.95, 3, 1, steel);
+        } else if (style === 'flat') {
+            box(x, y, h + 0.4, w - 6, d - 6, 0.5, 0x647f91);
+            box(x - w / 4, y + d / 5, h + 0.9, Math.min(28, w / 3), 14, 1.8, silver);
+        } else {
+            const wide = w > d;
+            const length = wide ? w : d;
+            for (let n = -length / 2 + 10; n < length / 2; n += 16) {
+                box(x + (wide ? n : 0), y + (wide ? 0 : n), h + 0.4,
+                    wide ? 1.8 : w - 3, wide ? d - 3 : 1.8, 0.45, 0x95bacc);
+            }
+            if (style === 'hall') {
+                for (const side of [-1, 1]) {
+                    box(x + (wide ? 0 : side * w / 4), y + (wide ? side * d / 4 : 0), h + 0.85,
+                        wide ? w * 0.81 : 6, wide ? 6 : d * 0.81, 0.8, 0xb2d7e2);
+                }
+            }
         }
     }
-    hall(246, 307, 123, 128, 48, 0x6c94b7);
-    hall(182, 670, 57, 119, 35, 0x426b91);
-    hall(285, 660, 54, 135, 43, 0x6994b3);
-    hall(458, 265, 155, 56, 35, 0x3f90b4);
-    hall(774, 284, 155, 96, 51, 0x557c9e);
-    hall(783, 408, 141, 44, 30, 0x608bac);
-    hall(414, 638, 48, 85, 30, 0x5186ac);
-    hall(655, 670, 80, 108, 28, 0x5383a5);
-
-    function tank(x, z, d, height) {
-        drum(x, z, 2, d + 7, 4, dark);
-        drum(x, z, 6, d, height, 0x89a5bc);
-        for (const y of [9, height * 0.55, height + 3]) drum(x, z, y, d + 1.5, 2, 0x326384);
-        drum(x, z, height + 6, d + 1, 2, trim);
-        drum(x, z, height + 8, d - 5, 1, 0x63839d);
-        drum(x, z, height + 9, d / 4, 3, 0xbad9eb);
-        box(x, z + d / 3.2, 6, 3, d / 2, height + 5, 0x97bcd1);
+    // Rooftop ducts and processing bays on the synthesis hall.
+    for (const x of [815, 873, 909, 948, 985]) box(x, 166, 34, 15, 207, 4, silver);
+    for (const y of [83, 127, 178, 232, 256]) {
+        box(899, y, 38, 165, 6, 2, 0xacc5d7);
+        box(1145, y, 34, 121, 9, 3, silver);
+        box(1205, y + 10, 34, 9, 29, 3, silver);
     }
-    for (const x of [404, 466, 528]) tank(x, 384, 48, 40);
-    for (const x of [764, 830]) {
-        for (const z of [583, 678]) tank(x, z, 53, 34);
+    function tank(x, y, size, h) {
+        drum(x, y, 0, size + 4, 1.5, dark);
+        drum(x, y, 1.5, size, h - 1.5, 0xa8bfce);
+        drum(x, y, h * 0.68, size + 1, 1, 0x427596);
+        drum(x, y, h, size + 1, 0.8, silver);
+        drum(x, y, h + 0.8, size * 0.36, 0.7, 0x7897ab);
     }
-    for (const x of [483, 526, 633, 668]) {
-        const z = x > 600 ? 285 : 651;
-        const h = x > 600 ? 90 : 65;
-        drum(x, z, 2, 24, 12, dark);
-        drum(x, z, 14, 14, h, 0x93aec5);
-        for (let y = h - 22; y < h + 14; y += 14) drum(x, z, y, 15, 6, 0xd78257);
-        drum(x, z, h + 14, 11, 1, dark);
-        for (let i = 0; i < 3; i++) box(x + i * 6 - 6, z + 42, 2, 4, 61, 12, trim);
+    for (const [x, y, nx, ny, stepX, stepY, size, h] of [
+        [1440, 72, 4, 3, 24, 23, 19, 17], [1356, 204, 6, 1, 24, 0, 20, 14],
+        [1737, 175, 1, 4, 0, 30, 25, 17], [1730, 94, 2, 5, 16, 14, 11, 13],
+        [2178, 247, 1, 1, 0, 0, 51, 20], [2401, 694, 1, 1, 0, 0, 60, 12],
+        [1703, 918, 1, 4, 0, 19, 15, 13], [1645, 1084, 5, 2, 19, 34, 16, 12],
+        [2532, 940, 2, 2, 34, 34, 29, 19], [2496, 1147, 1, 1, 0, 0, 30, 14],
+        [2241, 1280, 1, 5, 0, 22, 18, 14], [2422, 1280, 1, 9, 0, 15, 12, 16]
+    ]) {
+        for (let i = 0; i < nx; i++) {
+            for (let j = 0; j < ny; j++) tank(x + i * stepX, y + j * stepY, size, h);
+        }
     }
-    for (const z of [433, 735]) {
-        for (let x = 380; x < 697; x += 40) box(x, z, 2, 4, 14, 13, dark);
-        for (let i = 0; i < 3; i++) box(535, z + i * 6 - 6, 15, 318, 3, 3, i === 0 ? 0xd0aa6b : trim);
+    // Cooling fans, air separation columns and the treatment stack.
+    for (const [y, count] of [[890, 4], [952, 6]]) {
+        for (let i = 0; i < count; i++) {
+            const x = 1270 + 32 * i;
+            drum(x, y, 9, 28, 6, steel);
+            drum(x, y, 15, 23, 0.6, dark);
+            for (const a of [0.4, 2]) box(x, y, 15.6, 20, 3, 0.5, silver, a);
+        }
+    }
+    for (const [x, y, h] of [[680, 774, 57], [680, 818, 51], [680, 868, 40], [2523, 706, 54]]) {
+        tank(x, y, 22, h);
+        for (let level = 10; level < h - 2; level += 10) drum(x, y, level, 25, 1.4, gold);
+    }
+    // Gantries carry two pipes. The elevated patrol uses the same
+    // centre line and top elevation, including at elbows and when the camera tilts.
+    for (const rack of PIPE_RACKS) {
+        for (let i = 1; i < rack.length; i++) {
+            const [x0, y0] = rack[i - 1], [x1, y1] = rack[i];
+            const angle = Math.atan2(y1 - y0, x1 - x0);
+            const length = Math.hypot(x1 - x0, y1 - y0);
+            const count = Math.ceil(length / 80);
+            for (let k = 0; k < count; k++) {
+                const x = x0 + (x1 - x0) * k / count, y = y0 + (y1 - y0) * k / count;
+                box(x, y, 0, 4, 5, RACK_HEIGHT - 2, dark, angle);
+                box(x, y, RACK_HEIGHT - 2, 5, 18, 1, gold, angle);
+            }
+            for (const offset of [-4, 4]) {
+                box((x0 + x1) / 2 - offset * Math.sin(angle), (y0 + y1) / 2 + offset * Math.cos(angle),
+                    RACK_HEIGHT - 1, length + 6, 4, 1, silver, angle);
+            }
+        }
+    }
+    for (const [x0, y0, x1, y1] of [[42, 13, 2236, 14], [68, 69, 181, 559], [783, 348, 1861, 354],
+        [779, 819, 1538, 820], [778, 376, 778, 798], [1870, 377, 1869, 671], [1920, 361, 2304, 361],
+        [2156, 910, 2156, 1493], [215, 690, 229, 785], [635, 378, 718, 378], [473, 546, 236, 546]]) {
+        const count = Math.floor(Math.hypot(x1 - x0, y1 - y0) / 20);
+        for (let i = 0; i <= count; i++) {
+            put(trees, x0 + (x1 - x0) * i / count, y0 + (y1 - y0) * i / count,
+                0, 15, 15, 5 + i % 4, [0x489875, 0x39795c, 0x5e9961][i % 3]);
+        }
     }
 
     const material = new MeshLambertMaterial();
     const batches = [];
     function batch(geometry, items) {
+        if (!items.length) return;
         const mesh = new InstancedMesh(geometry, material, items.length);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
         items.forEach(({ matrix, color }, index) => {
             mesh.setMatrixAt(index, matrix);
             mesh.setColorAt(index, new Color(color));
@@ -126,7 +267,7 @@ function buildPark(scene) {
         batches.push(mesh);
     }
     batch(new BoxGeometry(), blocks);
-    batch(new CylinderGeometry(0.5, 0.5, 1, 20), cylinders);
+    batch(new CylinderGeometry(0.5, 0.5, 1, 20), drums);
     batch(new CylinderGeometry(0.08, 0.5, 1, 6), trees);
     return () => {
         for (const mesh of batches) {
@@ -134,6 +275,7 @@ function buildPark(scene) {
             mesh.dispose();
         }
         material.dispose();
+        releaseGround();
     };
 }
 
@@ -148,15 +290,25 @@ export function createPark(canvas, context) {
     }
     setCamera(YAW, ELEVATION);
     const scene = new Scene();
-    const sun = new DirectionalLight(0xddecff, 2.4);
-    sun.position.set(-4, 7, 3);
-    scene.add(new HemisphereLight(0xd8f1ff, 0x668db8, 1.55), sun);
+    const sun = new DirectionalLight(0xfff4dc, 2.35);
+    sun.position.set(-490, 830, 380);
+    sun.castShadow = true;
+    Object.assign(sun.shadow.camera, { left: -600, right: 600, top: 550, bottom: -550, far: 1800 });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.normalBias = 0.45;
+    renderer.shadowMap.enabled = true;
+    // Only the camera moves. Reuse the same light-space depth map for orbiting.
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
+    const refreshShadow = () => { renderer.shadowMap.needsUpdate = true; };
+    canvas.addEventListener('webglcontextrestored', refreshShadow);
+    scene.add(new HemisphereLight(0xd8eeff, 0x7791af, 1.75), sun);
     const release = buildPark(scene);
     return {
         render({ width, height, cx, cy, scale, yaw = YAW, elevation = ELEVATION }) {
-            if (canvas.clientWidth !== width || canvas.clientHeight !== height || !canvas.dataset.sized) {
+            if (canvas.width !== Math.floor(width * renderer.getPixelRatio()) || canvas.height !== Math.floor(height * renderer.getPixelRatio())) {
                 renderer.setSize(width, height);
-                canvas.dataset.sized = 'true';
             }
             setCamera(yaw, elevation);
             camera.left = -cx / scale;
@@ -167,7 +319,9 @@ export function createPark(canvas, context) {
             renderer.render(scene, camera);
         },
         dispose() {
+            canvas.removeEventListener('webglcontextrestored', refreshShadow);
             release();
+            sun.shadow.dispose();
             renderer.dispose();
         }
     };

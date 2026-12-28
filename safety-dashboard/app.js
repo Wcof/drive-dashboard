@@ -1,5 +1,9 @@
-import { createSiteMap } from './site-map.js';
-import { getLayers, getSiteFeatures, projectSite, searchSite, siteCoord, visibleFeatures } from './site-model.js';
+import { alertSummary, compareSamples, fleetSummary, guardSummary, inspectionQuality, robotState } from './command-metrics.js';
+import { createSiteMap, routePopupPosition } from './site-map.js';
+import {
+    EAST_RACK, NORTH_ROAD, RACK_HEIGHT, SOUTH_ROAD, getLayers, getSiteFeatures,
+    PATROL_STATUS, WORK_STATUS, isOpenAlert, planCoord, projectSite, searchSite, visibleFeatures
+} from './site-model.js';
 
 const defaultLayers = () => ({
     mode: 'all', labels: true, robots: true, points: true, docks: true, route: true,
@@ -37,6 +41,7 @@ const state = {
     autoRotate: false,
     alertCarouselPage: 0,
     alertCarouselPauseUntil: 0,
+    alertCarouselPaused: false,
     alertCarouselHover: false
 };
 let envRealtimeTicker = null;
@@ -60,7 +65,6 @@ const ATTACHMENT_SUMMARY_BASE = {
     gasSensors: { total: 24, normal: 22, offline: 2 },
     gimbals: { total: 10, normal: 9, offline: 1 }
 };
-const WEATHER_SNAPSHOT = { condition: '晴', temp: 26, wind: '东南风2级', humidity: 58 };
 const ROBOT_BIZ_STATUS_LABEL = {
     executing: '执行中',
     returning: '返航中',
@@ -88,6 +92,7 @@ const setAlertPanelVisible = (visible) => {
 const setTimelineVisible = (visible) => {
     const tl = document.getElementById('map-popup-timeline');
     if (!tl) return;
+    if (visible) renderTimeline();
     tl.style.display = visible ? 'flex' : 'none';
 };
 const closeMapPopup = () => {
@@ -109,13 +114,8 @@ const toTaskShortName = (name = '') => {
     return (simple || name || '--').slice(0, 8);
 };
 
-const getPointVisitStats = (pointId) => {
-    const point = getAllInspectionPoints().find((p) => p.id === pointId);
-    const base = point?.status === 'pending' ? 0 : (point?.status === 'running' ? 2 : 3);
-    const normal = 2 + base;
-    const temporary = point?.status === 'warn' || point?.status === 'danger' ? 2 : 1;
-    return { total: normal + temporary, normal, temporary };
-};
+const checksAtPoint = pointId => inspectionQuality(DATA.inspectionChecks, DATA.snapshot.time).due
+    .filter(check => (check.pointId || check.target) === pointId);
 
 const getDockQueueStats = (dock) => {
     const charging = dock.status === 'charging' ? 1 : 0;
@@ -169,19 +169,31 @@ const positionPopupAtFeature = (coords) => {
     // its coordinate space, so convert client rects back to design pixels.
     const screen = document.getElementById('screen');
     const screenRect = screen.getBoundingClientRect();
-    const designW = screen.clientWidth || 1920;
-    const designH = screen.clientHeight || 1080;
-    const kx = screenRect.width / designW || 1;
-    const ky = screenRect.height / designH || 1;
+    const scale = screenRect.width / screen.clientWidth || 1;
     const rect = document.getElementById('map').getBoundingClientRect();
-    const mapLeft = (rect.left - screenRect.left) / kx;
-    const mapTop = (rect.top - screenRect.top) / ky;
+    const mapLeft = (rect.left - screenRect.left) / scale;
+    const mapTop = (rect.top - screenRect.top) / scale;
+    const width = rect.width / scale;
+    const height = rect.height / scale;
+    // Keep the selected badge, query bar, timeline and map controls accessible.
     const w = el.offsetWidth;
-    const x = mapLeft + point.x;
-    const left = x + w + 26 > designW ? x - w - 26 : x + 26;
-    const top = mapTop + point.y - el.offsetHeight / 2;
-    el.style.left = `${Math.max(8, Math.min(left, designW - w - 8))}px`;
-    el.style.top = `${Math.max(8, Math.min(top, designH - el.offsetHeight - 10))}px`;
+    if (state.lastClick.type === 'route') {
+        const task = DATA.tasks[state.lastClick.id];
+        const points = [...task.path, ...task.futurePath.slice(1)].map(map.project);
+        if (points.every(Boolean)) {
+            const pos = routePopupPosition(points, point, width, height, w, el.offsetHeight);
+            el.style.left = (mapLeft + pos.left) + 'px';
+            el.style.top = (mapTop + pos.top) + 'px';
+            return;
+        }
+    }
+    const right = point.x + w + 100 <= width - 56;
+    const left = right ? point.x + 100 : point.x - w - 100;
+    const bottom = height - (left < 250 ? 96 : 8);
+    el.style.setProperty('--popup-height', (bottom - 8) + 'px');
+    const top = Math.min(point.y - el.offsetHeight / 2, bottom - el.offsetHeight);
+    el.style.left = (mapLeft + Math.max(8, Math.min(left, width - w - 56))) + 'px';
+    el.style.top = (mapTop + Math.max(8, top)) + 'px';
 };
 
 const showRobotPopup = (robotId) => {
@@ -191,81 +203,37 @@ const showRobotPopup = (robotId) => {
         if (!r) { console.warn('[Popup] Robot not found:', robotId); return; }
         const t = DATA.tasks[r.taskId] || {};
         const activeNode = t.timeline?.nodes?.find((n) => n.status === 'active') || t.timeline?.nodes?.[0];
-        const totalMileage = ROBOT_MILEAGE_KM[r.id] || 0;
-        const todayMileage = Math.max(18, Math.round((r.battery / 100) * 42));
-        const remainMileage = Math.round((r.battery / 100) * 120);
-        const bc = r.battery > 50 ? 'high' : r.battery > 20 ? 'mid' : 'low';
-        const sm = { safe: '执行中', warn: '注意', danger: '异常', charging: '充电中' };
-        const sc = { safe: '#22C55E', warn: '#F59E0B', danger: '#EF4444', charging: '#3B82F6' };
-        const bgImg = t.bgImg || makeMockImg('Live', '#152338', '#2f4866');
-        const now = new Date();
-        const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-        const taskPoints = DATA.taskHierarchy[r.taskId]?.inspectionPoints || [];
-        const selectedPoint = taskPoints.find((p) => p.id === state.currentInspectionPointId) || taskPoints[0];
-        const attachmentMetrics = selectedPoint?.monitorPoints?.[0]?.metrics || {};
-        const attachmentCardsHtml = buildAttachmentRealtimeCardsHtml(attachmentMetrics);
-
+        const taskPoints = (DATA.taskHierarchy[r.taskId]?.inspectionPoints || []).filter(point => point.status !== 'pending');
+        const selectedPoint = taskPoints.find(point => point.id === state.currentInspectionPointId) || taskPoints.at(-1);
+        const metrics = selectedPoint?.monitorPoints?.[0]?.metrics;
+        const formatKm = n => Number.isFinite(n) ? `${n.toLocaleString('en-US')} km` : '—';
+        const fields = [
+            ['当前任务', t.taskName || '无执行任务'], ['当前目标', activeNode?.name || '—'],
+            ['连接状态', r.online === true ? '在线' : r.online === false ? '离线' : '未上报'],
+            ['剩余电量', Number.isFinite(r.battery) ? r.battery + '%' : '—'],
+            ['当日里程', formatKm(r.dayKm)], ['累计里程', formatKm(ROBOT_MILEAGE_KM[r.id])]
+        ];
         const html = `
-        <div class="map-popup">
+        <div class="map-popup fleet-popup">
             <div class="popup-header">
-                <span class="popup-title">${r.id} 实时状态</span>
-                <span class="tag gold">${r.label}</span>
-                <span class="popup-close-btn" onclick="closeMapPopup()">✕</span>
+                <span class="popup-title">${r.id} · ${r.robotType}</span>
+                <span class="tag gold">${ROBOT_BODY_STATE[robotState(r)]}</span>
+                <button class="popup-close-btn" aria-label="关闭详情" onclick="closeMapPopup()">×</button>
             </div>
             <div class="popup-body">
+                ${!r.taskId && r.task ? `<p class="robot-note">${r.task}</p>` : ''}
                 <div class="popup-stats">
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">运行状态</span>
-                        <span class="popup-stat-value" style="color:${sc[r.status] || '#94A3B8'}">${sm[r.status] || r.label}</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">当前任务</span>
-                        <span class="popup-stat-value">${t.taskName || r.task || '无任务'}</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">机器人类型</span>
-                        <span class="popup-stat-value">${r.robotType || '四轮'}</span>
-                    </div>
-                    <div class="popup-stat" style="grid-column:span 2">
-                        <span class="popup-stat-label">剩余电量 / 剩余里程</span>
-                        <div class="popup-battery">
-                            <span class="popup-stat-value" style="min-width:86px">${r.battery}% / ${remainMileage}km</span>
-                            <div class="battery-bar"><div class="battery-fill ${bc}" style="width:${r.battery}%"></div></div>
-                        </div>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">当前巡检点</span>
-                        <span class="popup-stat-value highlight">${activeNode?.name || '待命'}</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">剩余里程</span>
-                        <span class="popup-stat-value">${remainMileage}km</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">今日里程</span>
-                        <span class="popup-stat-value">${todayMileage}km</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">总里程</span>
-                        <span class="popup-stat-value">${totalMileage}km</span>
-                    </div>
-                </div>
-                <div class="popup-ptz">
-                    <div class="ptz-header">
-                        <span>☰ 云台实时视角</span>
-                        <span class="ptz-live">● LIVE</span>
-                    </div>
-                    <div class="ptz-view" style="background-image:url('${bgImg}')">
-                        <div class="ptz-crosshair"></div>
-                        <div class="ptz-overlay-text">${r.id} | CAM-01 | ${ts}</div>
-                    </div>
-                    <div class="ptz-action">
-                        <button class="ptz-control-entry" onclick="goDispatchCenter('${r.id}')">前往调度台</button>
-                    </div>
+                  ${fields.map(([name, value]) => `<div class="popup-stat"><span class="popup-stat-label">${name}</span><span class="popup-stat-value">${value}</span></div>`).join('')}
                 </div>
                 <div class="popup-metrics-section">
-                    <div class="popup-metrics-title">挂件检测</div>
-                    <div class="summary-grid two-columns env-realtime-grid slide-in">${attachmentCardsHtml}</div>
+                    <div class="popup-metrics-title">${metrics ? selectedPoint.name + ' · 采集记录' : '暂无关联检测记录'}</div>
+                    ${metrics ? buildAttachmentRealtimeCardsHtml(metrics) : ''}
+                </div>
+                <div class="popup-ptz">
+                    <div class="ptz-header"><span>云台视角</span><span>演示画面 · ${DATA.snapshot.time}</span></div>
+                    <div class="ptz-view" style="background-image:url('${t.bgImg || makeMockImg('Demo', '#152338', '#2f4866')}')">
+                        <div class="ptz-crosshair"></div><div class="ptz-overlay-text">${r.id} · CAM-01</div>
+                    </div>
                 </div>
             </div>
         </div>`;
@@ -277,8 +245,6 @@ const showRobotPopup = (robotId) => {
             el.style.transform = '';
         }
         positionPopupAtFeature(r.coords);
-        setTimelineVisible(true);
-        renderTimeline();
         console.log('[Popup] Robot popup shown for:', robotId);
     } catch (err) {
         console.error('[Popup] Error showing robot popup:', err);
@@ -347,7 +313,8 @@ const showInspectionPointPopup = (pointId) => {
         } else if (point.status !== 'pending' && point.progress) {
             inspectTimeText = `最近一次巡检（进度 ${point.progress}）`;
         }
-        const visitStats = getPointVisitStats(pointId);
+        const checks = checksAtPoint(pointId);
+        const gaps = checks.filter(check => check.outcome !== 'valid');
         const pointImgs = {
             optical: [
                 taskData?.bgImg || makeMockImg(`${point.name} 光学总览`, '#1f3047', '#3d5e7f'),
@@ -363,7 +330,7 @@ const showInspectionPointPopup = (pointId) => {
             ]
         };
         const pointAlert = DATA.alerts.find((a) => {
-            if (!Array.isArray(a.coords)) return false;
+            if (!isOpenAlert(a) || !Array.isArray(a.coords)) return false;
             return Math.abs(a.coords[0] - coords[0]) < 0.0002 && Math.abs(a.coords[1] - coords[1]) < 0.0002;
         });
 
@@ -404,9 +371,9 @@ const showInspectionPointPopup = (pointId) => {
                 <div style="margin-top:4px">${pointAlert.defect}</div>
                 <div style="margin-top:6px;color:var(--text-sub)">设备：${pointAlert.device}</div>
                 <div class="point-alert-actions">
-                    <button class="point-alert-btn active" data-alert-action="dispose">处置</button>
+                    <button class="point-alert-btn active" data-alert-action="detail">查看告警详情</button>
                 </div>
-                <div class="point-alert-decision" id="point-alert-decision">首页仅做提醒，请前往风险详情</div>
+                <div class="point-alert-decision" id="point-alert-decision">${pointAlert.owner} · ${pointAlert.next}</div>
             </div>`
             : `<div class="point-alert-card dim">当前点位暂无告警</div>`;
         const defaultMediaActive = pointAlert ? '' : ' active';
@@ -417,34 +384,17 @@ const showInspectionPointPopup = (pointId) => {
         <div class="map-popup">
             <div class="popup-header">
                 <span class="popup-title">${point.name}</span>
-                <span class="tag ${stTag[point.status] || 'smog'}">${stMap[point.status] || point.status}</span>
+                <span class="tag ${stTag[point.status] || 'smog'}">${gaps.length ? '待补检' : stMap[point.status] || point.status}</span>
                 <span class="popup-close-btn" onclick="closeMapPopup()">✕</span>
             </div>
             <div class="popup-body">
+                ${gaps.map(check => `<p class="point-gap">${check.name} · ${check.due} 到期<br>${CHECK_LABEL[check.outcome]} · ${check.latest?.reason || '无有效记录，需补检'}</p>`).join('')}
                 <div class="popup-stats">
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">巡检点名称</span>
-                        <span class="popup-stat-value">${point.name}</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">今日巡检次数</span>
-                        <span class="popup-stat-value">${visitStats.total}次</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">时间间隔</span>
-                        <span class="popup-stat-value">每2小时/次</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">时间范围</span>
-                        <span class="popup-stat-value">${inspectTimeText}</span>
-                    </div>
-                    <div class="popup-stat">
-                        <span class="popup-stat-label">最近采集时间</span>
-                        <span class="popup-stat-value">${point.status === 'pending' ? '待采集' : (timelineNodes[matchIdx]?.time || '--')}</span>
-                    </div>
+                    <div class="popup-stat"><span class="popup-stat-label">关联巡检</span><span class="popup-stat-value">${taskData.bot} · ${taskId}</span></div>
+                    <div class="popup-stat"><span class="popup-stat-label">到期检查项</span><span class="popup-stat-value">${checks.length ? `有效 ${checks.length - gaps.length} / ${checks.length} 项` : '尚未到期'}</span></div>
                 </div>
-                <div class="point-photo-section">
-                    <div class="popup-metrics-title">巡检信息</div>
+                <div class="point-photo-section" ${point.status === 'pending' ? 'hidden' : ''}>
+                    <div class="popup-metrics-title">巡检信息 · 演示影像</div>
                     <div class="point-photo-tabs">
                         <button class="point-photo-tab${defaultMediaActive}" data-view="media">最新影像</button>
                         ${alertTab}
@@ -463,8 +413,8 @@ const showInspectionPointPopup = (pointId) => {
                     </div>
                 </div>
                 <div class="popup-metrics-section">
-                    <div class="popup-metrics-title">当前节点环境指标概览</div>
-                    <div class="point-env-grid">${envOverviewHtml}</div>
+                    <div class="popup-metrics-title">${point.status === 'pending' ? '待巡检，暂无本次采集记录' : '环境采集记录'}</div>
+                    <div class="point-env-grid">${point.status === 'pending' ? '' : envOverviewHtml}</div>
                 </div>
             </div>
         </div>`;
@@ -573,9 +523,7 @@ const showInspectionPointPopup = (pointId) => {
                 btn.onclick = (e) => {
                     e.stopPropagation();
                     if (!pointAlert) return;
-                    if (btn.dataset.alertAction === 'dispose') {
-                        document.getElementById('top-context').innerText = `风险详情入口: ${pointAlert.device}`;
-                    }
+                    locateFeature(pointAlert.id);
                 };
             });
         }
@@ -715,17 +663,60 @@ const makeMockImg = (title, c1, c2) => {
       </g>
       <text x='50%' y='52%' font-size='32' text-anchor='middle' fill='#d9e3f0' font-family='Arial, sans-serif'>${title}</text>
     </svg>`;
-    return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+    return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg).replaceAll("'", '%27')}`;
 };
 
+// A patrol stops at the same physical anchor as its robot. Keep the past and
+// remaining segments joined even when an intermediate bend is edited.
+const north = NORTH_ROAD.map(([x, y]) => planCoord(x, y));
+const south = SOUTH_ROAD.map(([x, y]) => planCoord(x, y));
+const rail = EAST_RACK.map(([x, y]) => planCoord(x, y, RACK_HEIGHT));
+const INSPECTION_POINT_COORDS = {
+    'IP-E3': north[2], // 合成车间南侧
+    'IP-E5': north[11], // 循环水站北侧
+    'IP-B1': south[0], // 2 号门
+    'IP-B3': south[5] // 氧化一线北侧阀门
+};
+const stationA = planCoord(541, 628);
+const southDock = planCoord(1204, 1293, RACK_HEIGHT);
+const patrolPath = (route, current) => ({
+    robotCoords: route[current],
+    path: route.slice(0, current + 1), futurePath: route.slice(current)
+});
+const northPatrol = patrolPath(north, 3);
+const southPatrol = patrolPath(south, 6);
+const rackPatrol = patrolPath(rail, 2);
+const guardArea = (x0, y0, x1, y1) => [
+    planCoord(x0, y0), planCoord(x1, y0), planCoord(x1, y1), planCoord(x0, y1)
+];
+
+const sample = (value, unit, time, quality = 'valid') => ({ value, unit, time, quality });
+
 const DATA = {
+    snapshot: { date: '2026-06-24', time: '10:40' },
+    // An item belongs to one scheduled run. Retries append attempts to that item.
+    inspectionChecks: [
+        { id: 'C-01', scheduleId: 'P-01', name: '充电站外观', target: 'D-01', due: '07:15', attempts: [{ time: '07:14', outcome: 'valid', evidence: 'EV-01' }] },
+        { id: 'C-02', scheduleId: 'P-01', name: '充电站电压', target: 'D-01', due: '07:30', attempts: [{ time: '07:28', outcome: 'valid', evidence: 'EV-02' }] },
+        { id: 'C-03', scheduleId: 'P-05', name: '管廊入口外观', target: 'T-03', due: '08:35', attempts: [{ time: '08:30', outcome: 'valid', evidence: 'EV-03' }] },
+        { id: 'C-04', scheduleId: 'P-05', name: '管廊法兰气体检测', target: 'A-05', due: '08:40', attempts: [{ time: '08:32', outcome: 'valid', evidence: 'EV-04' }] },
+        { id: 'C-05', scheduleId: 'P-05', name: '中段立柱外观', target: 'T-03', due: '08:50', attempts: [{ time: '08:48', outcome: 'valid', evidence: 'EV-05' }] },
+        { id: 'C-06', scheduleId: 'P-03', name: '主门人员防护', pointId: 'IP-B1', target: 'A-06', due: '09:05', attempts: [{ time: '09:03', outcome: 'valid', evidence: 'EV-06' }] },
+        { id: 'C-07', scheduleId: 'P-03', name: '主门通道占用', target: 'IP-B1', due: '09:10', attempts: [] },
+        { id: 'C-08', scheduleId: 'P-03', name: '换热阀法兰测温', pointId: 'IP-B3', target: 'A-02', due: '09:20', attempts: [{ time: '09:15', outcome: 'valid', evidence: 'EV-08' }] },
+        { id: 'C-09', scheduleId: 'P-02', name: '动力站门禁', target: 'T-01', due: '09:55', attempts: [{ time: '09:50', outcome: 'valid', evidence: 'EV-09' }] },
+        { id: 'C-10', scheduleId: 'P-02', name: '配电柜接头测温', target: 'A-04', due: '10:20', attempts: [{ time: '10:15', outcome: 'valid', evidence: 'EV-10' }] },
+        { id: 'C-11', scheduleId: 'P-05', name: '冷媒管线压力表', target: 'A-03', due: '10:30', attempts: [{ time: '10:25', outcome: 'blocked', reason: '镜头失焦，无法读数' }] },
+        { id: 'C-12', scheduleId: 'P-02', name: '冷凝机组轴承听诊', pointId: 'IP-E3', target: 'A-01', due: '10:35', attempts: [{ time: '10:32', outcome: 'valid', evidence: 'EV-12' }] },
+        { id: 'C-13', scheduleId: 'P-02', name: '冷凝塔外观', target: 'IP-E5', due: '10:55', attempts: [] }
+    ],
     taskHierarchy: {
         'T-01': {
             inspectionPoints: [
                 {
                     id: 'IP-E3',
-                    name: 'E区-3#高压柜',
-                    status: 'running',
+                    name: 'E 区 3 号机组',
+                    status: 'danger',
                     progress: '68%',
                     monitorPoints: [
                         {
@@ -745,9 +736,9 @@ const DATA = {
                 },
                 {
                     id: 'IP-E5',
-                    name: 'E区-5#冷凝塔',
+                    name: 'E 区 5 号冷凝塔',
                     status: 'pending',
-                    progress: '10%',
+                    progress: '0%',
                     monitorPoints: [
                         {
                             id: 'MP-E5-ENV',
@@ -770,8 +761,8 @@ const DATA = {
             inspectionPoints: [
                 {
                     id: 'IP-B1',
-                    name: 'B区主门入闸点',
-                    status: 'running',
+                    name: 'B 区主门入闸点',
+                    status: 'warn',
                     progress: '60%',
                     monitorPoints: [
                         {
@@ -791,7 +782,7 @@ const DATA = {
                 },
                 {
                     id: 'IP-B3',
-                    name: 'B区换热阀',
+                    name: 'B 区换热阀',
                     status: 'warn',
                     progress: '55%',
                     monitorPoints: [
@@ -819,34 +810,37 @@ const DATA = {
     workTickets: [
         {
             id: 'W-01', ticketNo: 'WT-2026-0624-001', name: '阀门检修', areaName: 'B 区管廊',
+            method: 'daily', linkedTaskId: 'T-02', executions: [{ id: 'G-01', startedAt: '09:00', verification: '双人已核验', evidence: '09:15 已留存' }],
             pointId: 'IP-B3', state: 'guarding', robotId: 'R-12', window: '09:00–11:30', scheduled: true,
-            guardZone: [siteCoord(0.49, 0.51), siteCoord(0.61, 0.51), siteCoord(0.61, 0.66), siteCoord(0.49, 0.66)]
+            guardZone: guardArea(1250, 1018, 1518, 1142)
         },
         {
             id: 'W-02', ticketNo: 'WT-2026-0624-002', name: '高处作业', areaName: 'E 区冷凝塔',
+            method: 'assigned', executions: [],
             pointId: 'IP-E5', state: 'pending', robotId: 'R-11', window: '14:00–16:00', scheduled: true,
-            guardZone: [siteCoord(0.75, 0.57), siteCoord(0.88, 0.57), siteCoord(0.88, 0.74), siteCoord(0.75, 0.74)]
+            guardZone: guardArea(1242, 834, 1465, 1010)
         },
         {
             id: 'W-03', ticketNo: 'WT-2026-0624-003', name: '吊装作业', areaName: 'B 区主门',
+            method: 'assigned', executions: [{ id: 'G-02', startedAt: '08:00', endedAt: '08:40', verification: '双人已核验', evidence: '08:40 已归档' }],
             pointId: 'IP-B1', state: 'completed', robotId: 'R-07', window: '08:00–08:40', scheduled: true,
-            guardZone: [siteCoord(0.14, 0.54), siteCoord(0.26, 0.54), siteCoord(0.26, 0.72), siteCoord(0.14, 0.72)]
+            guardZone: guardArea(680, 1450, 796, 1551)
         }
     ],
     patrolSchedules: [
         { id: 'P-01', type: '四轮', state: 'completed', name: 'A区晨间例行巡检', robotId: 'R-11', window: '07:00–07:40' },
         { id: 'P-02', type: '四轮', state: 'running', name: '动力站房综合特巡', robotId: 'R-07', taskId: 'T-01', window: '09:10–11:00' },
-        { id: 'P-03', type: '四轮', state: 'running', name: '主干道例行安防护卫', robotId: 'R-12', taskId: 'T-02', window: '09:20–10:30' },
-        { id: 'P-04', type: '四轮', state: 'pending', name: 'C区仓储例行巡检', robotId: 'R-11', window: '14:00–15:30' },
-        { id: 'P-05', type: '挂轨', state: 'running', name: 'B区管廊挂轨巡检', robotId: 'R-02', taskId: 'T-03', window: '08:30–10:00' },
+        { id: 'P-03', type: '四轮', state: 'running', name: '主干道例行安防护卫', robotId: 'R-12', taskId: 'T-02', window: '09:00–11:30' },
+        { id: 'P-04', type: '四轮', state: 'pending', name: 'C区仓储例行巡检', robotId: 'R-11', window: '12:00–13:30' },
+        { id: 'P-05', type: '挂轨', state: 'running', name: 'B区管廊挂轨巡检', robotId: 'R-02', taskId: 'T-03', window: '08:30–11:00' },
         { id: 'P-06', type: '挂轨', state: 'pending', name: '液氨罐区挂轨巡检', robotId: null, window: '15:30–17:00' }
     ],
     robots: [
-        { id: 'R-07', status: 'safe', label: '执行中', task: 'E区|动力站房特巡', battery: 82, coords: [121.4755, 31.2315], taskId: 'T-01', robotType: '四轮', model: '轮式防爆巡检机器人' },
-        { id: 'R-12', status: 'safe', label: '执行中', task: 'B区|例行安防', battery: 65, coords: [121.4710, 31.2290], taskId: 'T-02', robotType: '四轮', model: '轮式安防巡检机器人' },
-        { id: 'R-02', status: 'safe', label: '执行中', task: 'B区|管廊挂轨巡检', battery: 63, coords: [121.4770, 31.2295], taskId: 'T-03', robotType: '挂轨', model: '轨行式巡检机器人' },
-        { id: 'R-11', status: 'charging', label: '充电中', task: 'A区充换站|待命', battery: 100, coords: [121.4725, 31.2280], taskId: null, robotType: '四轮', model: '轮式防爆巡检机器人' },
-        { id: 'R-05', status: 'danger', label: '故障', task: '底盘驱动脱机', battery: 45, coords: [121.4765, 31.2320], taskId: null, robotType: '挂轨', model: '轨行式巡检机器人' }
+        { id: 'R-07', online: true, dispatchable: false, dayKm: 37, status: 'safe', label: '执行中', task: 'E区|动力站房特巡', battery: 82, coords: northPatrol.robotCoords, taskId: 'T-01', robotType: '四轮', model: '轮式防爆巡检机器人' },
+        { id: 'R-12', online: true, dispatchable: false, dayKm: 31, status: 'safe', label: '执行中', task: 'B区|例行安防', battery: 65, coords: southPatrol.robotCoords, taskId: 'T-02', robotType: '四轮', model: '轮式安防巡检机器人' },
+        { id: 'R-02', online: true, dispatchable: false, dayKm: 24, status: 'safe', label: '执行中', task: 'B区|管廊挂轨巡检', battery: 63, coords: rackPatrol.robotCoords, taskId: 'T-03', robotType: '挂轨', model: '轨行式巡检机器人' },
+        { id: 'R-11', online: true, dispatchable: false, dayKm: 12, status: 'charging', label: '充电中', task: 'A 区充换站补能', battery: 78, coords: stationA, taskId: null, robotType: '四轮', model: '轮式防爆巡检机器人' },
+        { id: 'R-05', online: true, dispatchable: false, dayKm: 0, status: 'danger', label: '故障', task: '底盘驱动脱机', battery: 45, coords: southDock, taskId: null, robotType: '挂轨', model: '轨行式巡检机器人' }
     ],
     tasks: {
         'T-01': {
@@ -854,21 +848,18 @@ const DATA = {
             bgImg: makeMockImg('Task T-01', '#16212f', '#274764'),
             taskName: '动力站房综合特巡',
             state: 'running',
-            driveType: '四轮', type: "例行防爆", region: "E区", stage: "检测 3# 点",
+            driveType: '四轮', type: "例行防爆", region: "E区", stage: "前往变压器",
             cov: "85%", inspected: 142, anomaly: 1, highRisk: 0, review: 2, prog: "33%", eta: "14m", bar: "33%",
-            targetCoords: [121.4740, 31.2270], robotCoords: [121.4755, 31.2315],
-            path: [[121.4725, 31.2315], [121.4755, 31.2315]],
-            futurePath: [[121.4755, 31.2315], [121.4785, 31.2315], [121.4785, 31.2285], [121.4760, 31.2285]],
-            targetLine: [[121.4755, 31.2315], [121.4740, 31.2270]],
+            ...northPatrol,
             aimSafe: true, targetLabel: "2#高压机组", eviResult: "自动识别: 未见表面裂纹及发热", eviClass: "safe-txt",
             timeline: {
                 title: "当前执行：动力站房全域防爆巡检 (R-07)",
                 nodes: [
-                    { time: '09:50', name: '门禁', res: '✓', status: 'safe', pos: '15%', coords: [121.4745, 31.2300] },
-                    { time: '10:15', name: '配电', res: '✓', status: 'safe', pos: '35%', coords: [121.4750, 31.2285] },
-                    { time: '10:32', name: '机组', res: '✖ 异响', status: 'danger', pop: true, pos: '55%', coords: [121.4725, 31.2325], alertId: 'A-01' },
-                    { time: '前往中(ETA 2m)', name: '变压器', res: '当前目标', status: 'active', pos: '75%', coords: [121.4740, 31.2270] },
-                    { time: '待定', name: '冷凝塔', res: '', status: 'future', pos: '95%', coords: [121.4760, 31.2260] }
+                    { time: '09:50', name: '门禁', res: '✓', status: 'safe', pos: '15%', coords: north[0] },
+                    { time: '10:15', name: '配电', res: '接头温升', alertId: 'A-04', status: 'warn', pos: '35%', coords: north[1] },
+                    { time: '10:32', name: '机组', res: '✖ 异响', status: 'danger', pop: true, pos: '55%', coords: INSPECTION_POINT_COORDS['IP-E3'], alertId: 'A-01' },
+                    { time: '前往中(ETA 2m)', name: '变压器', res: '当前目标', status: 'active', pos: '75%', coords: north[4] },
+                    { time: '待定', name: '冷凝塔', res: '', status: 'future', pos: '95%', coords: INSPECTION_POINT_COORDS['IP-E5'] }
                 ]
             }
         },
@@ -877,19 +868,16 @@ const DATA = {
             bgImg: makeMockImg('Task T-02', '#17271d', '#3a5c44'),
             taskName: '主干道例行安防护卫',
             state: 'running',
-            driveType: '四轮', type: "自主安保", region: "B区", stage: "前往入闸",
+            driveType: '四轮', type: "自主安保", region: "B区", stage: "巡航扫描",
             cov: "42%", inspected: 64, anomaly: 1, highRisk: 1, review: 5, prog: "60%", eta: "7m", bar: "60%",
-            targetCoords: [121.4715, 31.2335], robotCoords: [121.4710, 31.2290],
-            path: [[121.4700, 31.2290], [121.4710, 31.2290]],
-            futurePath: [[121.4710, 31.2290], [121.4750, 31.2290], [121.4750, 31.2330], [121.4735, 31.2345]],
-            targetLine: [[121.4710, 31.2290], [121.4715, 31.2335]],
+            ...southPatrol,
             aimSafe: false, targetLabel: "目标丢失", eviResult: "自动识别: 无匹配件 (需人为修正)", eviClass: "dim",
             timeline: {
                 title: "当前执行：主干道例行安防护卫 (R-12)",
                 nodes: [
-                    { time: '09:00', name: '入口', res: '✓', status: 'safe', pos: '25%', coords: [121.4700, 31.2290] },
-                    { time: '09:15', name: '换热阀', res: '高温警示', status: 'warn', pos: '55%', coords: [121.4715, 31.2335], alertId: 'A-02' },
-                    { time: '巡航扫描', name: '出入口', res: '前往', status: 'active', pos: '85%', coords: [121.4720, 31.2340] }
+                    { time: '09:00', name: '入口', res: '漏检 1 项', status: 'warn', pos: '25%', coords: INSPECTION_POINT_COORDS['IP-B1'] },
+                    { time: '09:15', name: '换热阀', res: '高温警示', status: 'warn', pos: '55%', coords: INSPECTION_POINT_COORDS['IP-B3'], alertId: 'A-02' },
+                    { time: '巡航扫描', name: '出入口', res: '前往', status: 'active', pos: '85%', coords: south[12] }
                 ]
             }
         },
@@ -900,42 +888,57 @@ const DATA = {
             state: 'running',
             driveType: '挂轨', type: '挂轨巡线', region: 'B区', stage: '管廊巡线中',
             cov: '42%', inspected: 24, anomaly: 0, highRisk: 0, review: 0, prog: '42%', eta: '9m', bar: '42%',
-            targetCoords: siteCoord(0.72, 0.76), robotCoords: siteCoord(0.58, 0.71),
-            path: [siteCoord(0.38, 0.34), siteCoord(0.51, 0.34), siteCoord(0.51, 0.58), siteCoord(0.58, 0.71)],
-            futurePath: [siteCoord(0.58, 0.71), siteCoord(0.72, 0.76), siteCoord(0.88, 0.76), siteCoord(0.90, 0.55), siteCoord(0.78, 0.52)],
-            targetLine: [siteCoord(0.58, 0.71), siteCoord(0.72, 0.76)],
+            ...rackPatrol,
             aimSafe: true, targetLabel: '管廊东段配电箱', eviResult: '自动识别: 未见异常', eviClass: 'safe-txt',
             timeline: {
                 title: '当前执行：B区管廊挂轨巡检 (R-02)',
                 nodes: [
-                    { time: '08:30', name: '管廊入口', res: '✓', status: 'safe', pos: '15%', coords: siteCoord(0.38, 0.34) },
-                    { time: '08:48', name: '中段立柱', res: '✓', status: 'safe', pos: '40%', coords: siteCoord(0.51, 0.58) },
-                    { time: '进行中', name: '管廊出口', res: '当前目标', status: 'active', pos: '66%', coords: siteCoord(0.58, 0.71) },
-                    { time: '待定', name: '东侧平台', res: '', status: 'future', pos: '92%', coords: siteCoord(0.72, 0.76) }
+                    { time: '08:30', name: '管廊入口', res: '✓', status: 'safe', pos: '15%', coords: rail[0] },
+                    { time: '08:48', name: '中段立柱', res: '✓', status: 'safe', pos: '40%', coords: rail[1] },
+                    { time: '进行中', name: '管廊出口', res: '当前目标', status: 'active', pos: '66%', coords: rail[3] },
+                    { time: '待定', name: '东侧平台', res: '', status: 'future', pos: '92%', coords: rail[8] }
                 ]
             }
         }
     },
     alerts: [
-        { id: 'A-01', bgImg: makeMockImg('Alert A-01', '#3a1212', '#5d1d1d'), time: '10:32', level: 'danger', state: '未确认', device: '2#高压冷凝机组', loc: 'E区-3#点', defect: '轴承频域异响(800Hz峰值)', taskId: 'T-01', coords: [121.4725, 31.2325], aimSafe: true, targetLabel: '冷凝轴承 [锁死]', eviResult: '分析: 剧烈共振摩擦声', eviClass: 'danger-txt', lastTime: '昨日 15:00', lastResult: '正常', comp: '突发异常' },
-        { id: 'A-02', bgImg: makeMockImg('Alert A-02', '#3a2a14', '#594321'), time: '09:15', level: 'warn', state: '待复核', device: 'A区换热阀', loc: '主管廊前端', defect: '热成像法兰面超限 85℃', taskId: 'T-02', coords: [121.4715, 31.2335], aimSafe: true, targetLabel: '换热阀法兰 [热成像]', eviResult: '分析: 温度超阈 12%', eviClass: 'warn-txt', lastTime: '本周一', lastResult: '78℃', comp: '持续升温(+7℃)' },
-        { id: 'A-03', bgImg: makeMockImg('Alert A-03', '#172033', '#334f7c'), time: '11:45', level: 'danger', state: '待复核', device: 'B区冷媒管线', loc: '侧边管囊', defect: '气体压力突降', taskId: 'T-01', coords: [121.4729, 31.2331], aimSafe: false, targetLabel: '压力表视窗 [未对准]', eviResult: '分析: 镜头失焦，无法读数', eviClass: 'danger-txt', lastTime: '2天前', lastResult: '正常', comp: '未见异常' },
-        { id: 'A-04', bgImg: makeMockImg('Alert A-04', '#3a2414', '#5b3c1f'), time: '08:50', level: 'warn', state: '待复核', device: 'C区配电室', loc: 'C区-2#配电柜', defect: '红外测温 A相接头 76℃', taskId: 'T-01', coords: siteCoord(0.82, 0.44), aimSafe: true, targetLabel: '配电柜接头 [热成像]', eviResult: '分析: 温升超阈值', eviClass: 'warn-txt', lastTime: '昨日 09:10', lastResult: '68℃', comp: '持续升温(+8℃)' },
-        { id: 'A-05', bgImg: makeMockImg('Alert A-05', '#162c26', '#285448'), time: '08:32', level: 'warn', state: '未确认', device: 'B区管廊', loc: 'B区-1#法兰', defect: '甲烷浓度 18%LEL', taskId: 'T-02', coords: siteCoord(0.46, 0.58), aimSafe: true, targetLabel: '法兰接口 [气体检测]', eviResult: '分析: 浓度高于阈值', eviClass: 'warn-txt', lastTime: '昨日 08:20', lastResult: '0%LEL', comp: '突发升高' },
-        { id: 'A-06', bgImg: makeMockImg('Alert A-06', '#1c2233', '#333e5e'), time: '08:05', level: 'warn', state: '待复核', device: 'A区门岗', loc: 'A区-1#门禁', defect: '未按规定佩戴安全帽', taskId: 'T-01', coords: siteCoord(0.24, 0.48), aimSafe: true, targetLabel: '人员着装 [安全行为]', eviResult: '分析: 未识别到安全帽', eviClass: 'warn-txt', lastTime: '昨日 08:00', lastResult: '正常', comp: '行为异常' }
+        { id: 'A-01', time: '10:32', level: 'danger', state: '未确认', category: 'device', taskId: 'T-01',
+            device: '2 号冷凝机组', loc: 'E 区 3 号点', defect: '冷凝机组轴承异响', coords: INSPECTION_POINT_COORDS['IP-E3'],
+            owner: '设备值班组', next: '现场核实轴承异响', eviResult: '声谱出现 800 Hz 峰值', lastTime: '昨日 15:00', lastResult: '未见异响',
+            bgImg: makeMockImg('Alert A-01', '#3a1212', '#5d1d1d') },
+        { id: 'A-02', time: '09:15', level: 'warn', state: '已发单处置', category: 'infrared', taskId: 'T-02',
+            device: 'B 区换热阀', loc: '主管廊前端', defect: '法兰面温度升至 85 ℃', coords: INSPECTION_POINT_COORDS['IP-B3'],
+            owner: '检修班', next: '复测并回传结果', eviResult: '法兰面温度比上次升高 7 ℃', lastTime: '本周一', lastResult: '78 ℃',
+            bgImg: makeMockImg('Alert A-02', '#3a2a14', '#594321') },
+        { id: 'A-03', time: '10:25', level: 'warn', state: '待复核', category: 'capture', taskId: 'T-03',
+            device: 'B 区冷媒管线', loc: '管廊压力表', defect: '压力表读数失败', coords: rail[2],
+            owner: '巡检班', next: '重新对焦并补检', eviResult: '镜头失焦，无法读数，压力变化未知', lastTime: '两天前', lastResult: '可读',
+            bgImg: makeMockImg('Alert A-03', '#172033', '#334f7c') },
+        { id: 'A-04', time: '10:15', level: 'warn', state: '待复核', category: 'infrared', taskId: 'T-01',
+            device: 'E 区配电柜', loc: '2 号柜', defect: 'A 相接头温度升至 76 ℃', coords: north[1],
+            owner: '电气班', next: '复测接头温度', eviResult: '红外测温比上次升高 8 ℃', lastTime: '昨日 09:10', lastResult: '68 ℃',
+            bgImg: makeMockImg('Alert A-04', '#3a2414', '#5b3c1f') },
+        { id: 'A-05', time: '08:32', level: 'warn', state: '未确认', category: 'gas', taskId: 'T-03',
+            device: 'B 区管廊', loc: '1 号法兰', defect: '甲烷浓度 18% LEL', coords: planCoord(1595, 378, RACK_HEIGHT),
+            owner: '安全值班组', next: '核对气体监测记录', eviResult: '甲烷检测记录为 18% LEL', lastTime: '昨日 08:20', lastResult: '0% LEL',
+            bgImg: makeMockImg('Alert A-05', '#162c26', '#285448') },
+        { id: 'A-06', time: '09:03', level: 'warn', state: '待复核', category: 'safeBehavior', taskId: 'T-02',
+            device: 'B 区主门', loc: '2 号门禁', defect: '未识别到安全帽', coords: INSPECTION_POINT_COORDS['IP-B1'],
+            owner: '安保班', next: '核对入场影像', eviResult: '画面中未识别到安全帽', lastTime: '昨日 08:00', lastResult: '佩戴正常',
+            bgImg: makeMockImg('Alert A-06', '#1c2233', '#333e5e') }
     ],
     docks: [
-        { id: 'D-01', name: 'A区-主干道充电站', status: 'charging', bot: 'R-11', lastRobot: 'R-07', voltage: '398V', totalCharges: 18, fullNotLeave: 1, queueCount: 2, facadeImg: makeMockImg('A区主干道充电站门面', '#112437', '#294c73'), coords: [121.4725, 31.2280] },
-        { id: 'D-02', name: 'C区-仓库备用站', status: 'safe', bot: '空闲', lastRobot: 'R-02', voltage: '401V', totalCharges: 12, fullNotLeave: 2, queueCount: 0, facadeImg: makeMockImg('C区仓库备用站门面', '#1a2b2c', '#2f6164'), coords: [121.4760, 31.2345] },
-        { id: 'D-03', name: 'B区-巡检入口充电站', status: 'charging', bot: 'R-02', lastRobot: 'R-12', voltage: '396V', totalCharges: 16, fullNotLeave: 1, queueCount: 1, facadeImg: makeMockImg('B区入口充电站门面', '#2c1d1d', '#654037'), coords: [121.4708, 31.2282] },
-        { id: 'D-04', name: 'E区-动力站房充电站', status: 'safe', bot: '空闲', lastRobot: 'R-11', voltage: '400V', totalCharges: 21, fullNotLeave: 3, queueCount: 0, facadeImg: makeMockImg('E区动力站房充电站门面', '#241f33', '#4a3f71'), coords: [121.4775, 31.2318] },
-        { id: 'D-05', name: '北侧-临停补能站', status: 'safe', bot: '空闲', lastRobot: 'R-05', voltage: '399V', totalCharges: 9, fullNotLeave: 1, queueCount: 1, facadeImg: makeMockImg('北侧临停补能站门面', '#233021', '#496b44'), coords: [121.4732, 31.2342] },
-        { id: 'D-06', name: '南侧-备用充电站', status: 'charging', bot: 'R-05', lastRobot: 'R-03', voltage: '397V', totalCharges: 14, fullNotLeave: 2, queueCount: 2, facadeImg: makeMockImg('南侧备用充电站门面', '#2c2222', '#634646'), coords: [121.4768, 31.2274] }
+        { id: 'D-01', name: 'A区-主干道充电站', status: 'charging', bot: 'R-11', lastRobot: 'R-07', voltage: '398V', totalCharges: 18, fullNotLeave: 1, queueCount: 2, facadeImg: makeMockImg('A区主干道充电站门面', '#112437', '#294c73'), coords: stationA },
+        { id: 'D-02', name: 'C区-仓库备用站', status: 'safe', bot: '空闲', lastRobot: 'R-02', voltage: '401V', totalCharges: 12, fullNotLeave: 2, queueCount: 0, facadeImg: makeMockImg('C区仓库备用站门面', '#1a2b2c', '#2f6164'), coords: planCoord(752, 186) },
+        { id: 'D-03', name: 'B区-巡检入口充电站', status: 'safe', bot: '空闲', lastRobot: 'R-12', voltage: '396V', totalCharges: 16, fullNotLeave: 1, queueCount: 1, facadeImg: makeMockImg('B区入口充电站门面', '#2c1d1d', '#654037'), coords: planCoord(752, 848) },
+        { id: 'D-04', name: 'E区-动力站房充电站', status: 'safe', bot: '空闲', lastRobot: 'R-11', voltage: '400V', totalCharges: 21, fullNotLeave: 3, queueCount: 0, facadeImg: makeMockImg('E区动力站房充电站门面', '#241f33', '#4a3f71'), coords: planCoord(1222, 933) },
+        { id: 'D-05', name: '北侧-临停补能站', status: 'safe', bot: '空闲', lastRobot: 'R-05', voltage: '399V', totalCharges: 9, fullNotLeave: 1, queueCount: 1, facadeImg: makeMockImg('北侧临停补能站门面', '#233021', '#496b44'), coords: planCoord(2109, 182) },
+        { id: 'D-06', name: '南侧-备用充电站', status: 'charging', bot: 'R-05', lastRobot: 'R-03', voltage: '397V', totalCharges: 14, fullNotLeave: 2, queueCount: 2, facadeImg: makeMockImg('南侧备用充电站门面', '#2c2222', '#634646'), coords: southDock }
     ],
     apDevices: [
-        { id: 'AP-A1', name: 'A区-入口AP', area: 'A', status: 'safe', signal: '-51dBm', channel: 'CH-6', band: '2.4GHz', users: 8, uptime: '17天', coords: siteCoord(0.24, 0.48) },
-        { id: 'AP-B2', name: 'B区-廊道AP', area: 'B', status: 'safe', signal: '-58dBm', channel: 'CH-40', band: '5GHz', users: 5, uptime: '31天', coords: siteCoord(0.52, 0.60) },
-        { id: 'AP-C3', name: 'C区-仓储AP', area: 'C', status: 'danger', signal: '-87dBm', channel: 'CH-149', band: '5GHz', users: 1, uptime: '离线 18m', coords: siteCoord(0.82, 0.44) }
+        { id: 'AP-A1', name: 'A区-入口AP', area: 'A', status: 'safe', signal: '-51dBm', channel: 'CH-6', band: '2.4GHz', users: 8, uptime: '17天', coords: planCoord(252, 835) },
+        { id: 'AP-B2', name: 'B区-廊道AP', area: 'B', status: 'safe', signal: '-58dBm', channel: 'CH-40', band: '5GHz', users: 5, uptime: '31天', coords: planCoord(560, 907, RACK_HEIGHT) },
+        { id: 'AP-C3', name: 'C区-仓储AP', area: 'C', status: 'danger', signal: '-87dBm', channel: 'CH-149', band: '5GHz', users: 1, uptime: '离线 18m', coords: planCoord(2127, 1233) }
     ],
     businessOntology: {
         // 默认工厂：大为制氨（不在界面显示厂名）；以下为演示配置。
@@ -944,115 +947,23 @@ const DATA = {
                 id: 'BU-ASU', name: '空分装置', code: 'ASU', state: '运行',
                 objects: [{ name: '空压机组', count: 3 }, { name: '精馏塔', count: 1 }, { name: '氧压机', count: 2 }],
                 comparisons: [
-                    { system: 'GDS', metric: '氧纯度', remote: '99.6%', robot: '99.4%', delta: '-0.2%', status: '一致' },
-                    { system: 'SIS', metric: '主冷液位', remote: '82.0%', robot: '81.5%', delta: '-0.5%', status: '一致' },
-                    { system: 'CDS', metric: '空分负荷', remote: '78.5%', robot: '78.1%', delta: '-0.4%', status: '一致' }
+                    { system: 'GDS', metric: '氧纯度', precision: 1, remote: sample(99.6, '%', '10:38'), robot: sample(99.4, '%', '10:38') },
+                    { system: 'SIS', metric: '主冷液位', precision: 1, remote: sample(82.0, '%', '10:38'), robot: sample(81.5, '%', '10:38') },
+                    { system: 'CDS', metric: '空分负荷', precision: 1, remote: sample(78.5, '%', '10:38'), robot: sample(78.1, '%', '10:38') }
                 ]
             },
             {
                 id: 'BU-AMM', name: '合成装置', code: 'AMM', state: '运行',
                 objects: [{ name: '合成塔', count: 2 }, { name: '循环气压缩机', count: 2 }, { name: '氨分离器', count: 1 }],
                 comparisons: [
-                    { system: 'GDS', metric: '氨气浓度', remote: '12 ppm', robot: '14 ppm', delta: '+2 ppm', status: '关注' },
-                    { system: 'SIS', metric: '合成塔压力', remote: '14.20 MPa', robot: '14.18 MPa', delta: '-0.02 MPa', status: '一致' },
-                    { system: 'CDS', metric: '循环气流量', remote: '156,000 Nm³/h', robot: '155,200 Nm³/h', delta: '-800 Nm³/h', status: '一致' }
+                    { system: 'GDS', metric: '氨气浓度', precision: 0, remote: sample(12, 'ppm', '10:39'), robot: sample(14, 'ppm', '10:39') },
+                    { system: 'SIS', metric: '合成塔压力', precision: 2, remote: sample(14.2, 'MPa', '10:39'), robot: sample(14.18, 'MPa', '10:39') },
+                    { system: 'CDS', metric: '循环气流量', precision: 0, remote: sample(156000, 'Nm³/h', '10:39'), robot: sample(155200, 'Nm³/h', '10:39') }
                 ]
             }
         ]
     }
 };
-
-const INSPECTION_POINT_COORDS = {
-    'IP-E3': siteCoord(0.72, 0.57),
-    'IP-E5': siteCoord(0.84, 0.68),
-    'IP-B1': siteCoord(0.21, 0.63),
-    'IP-B3': siteCoord(0.57, 0.56)
-};
-
-const applySiteLayout = () => {
-    const pt = {
-        E3: INSPECTION_POINT_COORDS['IP-E3'],
-        E5: INSPECTION_POINT_COORDS['IP-E5'],
-        B1: INSPECTION_POINT_COORDS['IP-B1'],
-        B3: INSPECTION_POINT_COORDS['IP-B3'],
-        R07: siteCoord(0.67, 0.58),
-        R12: siteCoord(0.43, 0.56),
-        R02: siteCoord(0.58, 0.71),
-        R11: siteCoord(0.16, 0.36),
-        R05: siteCoord(0.46, 0.74),
-        A03: siteCoord(0.63, 0.67),
-        D1: siteCoord(0.16, 0.36),
-        D2: siteCoord(0.89, 0.39),
-        D3: siteCoord(0.33, 0.34),
-        D4: siteCoord(0.63, 0.36),
-        D5: siteCoord(0.78, 0.74),
-        D6: siteCoord(0.46, 0.74),
-        T1N1: siteCoord(0.35, 0.48),
-        T1N2: siteCoord(0.53, 0.48),
-        T1N4: siteCoord(0.84, 0.63),
-        T2N3: siteCoord(0.33, 0.45)
-    };
-
-    const setRobotCoord = (id, coord) => {
-        const robot = DATA.robots.find((r) => r.id === id);
-        if (robot) robot.coords = coord;
-    };
-    setRobotCoord('R-07', pt.R07);
-    setRobotCoord('R-12', pt.R12);
-    setRobotCoord('R-02', pt.R02);
-    setRobotCoord('R-11', pt.R11);
-    setRobotCoord('R-05', pt.R05);
-
-    const setDockCoord = (id, coord) => {
-        const dock = DATA.docks.find((d) => d.id === id);
-        if (dock) dock.coords = coord;
-    };
-    setDockCoord('D-01', pt.D1);
-    setDockCoord('D-02', pt.D2);
-    setDockCoord('D-03', pt.D3);
-    setDockCoord('D-04', pt.D4);
-    setDockCoord('D-05', pt.D5);
-    setDockCoord('D-06', pt.D6);
-
-    const setAlertCoord = (id, coord) => {
-        const alert = DATA.alerts.find((a) => a.id === id);
-        if (alert) alert.coords = coord;
-    };
-    setAlertCoord('A-01', pt.E3);
-    setAlertCoord('A-02', pt.B3);
-    setAlertCoord('A-03', pt.A03);
-
-    const t1 = DATA.tasks['T-01'];
-    if (t1) {
-        t1.robotCoords = pt.R07;
-        t1.targetCoords = pt.T1N4;
-        t1.path = [pt.T1N1, pt.T1N2, siteCoord(0.67, 0.48), pt.R07];
-        t1.futurePath = [pt.R07, pt.E3, siteCoord(0.84, 0.57), pt.T1N4, pt.E5];
-        t1.targetLine = [pt.R07, pt.T1N4];
-        if (Array.isArray(t1.timeline?.nodes)) {
-            t1.timeline.nodes[0].coords = pt.T1N1;
-            t1.timeline.nodes[1].coords = pt.T1N2;
-            t1.timeline.nodes[2].coords = pt.E3;
-            t1.timeline.nodes[3].coords = pt.T1N4;
-            t1.timeline.nodes[4].coords = pt.E5;
-        }
-    }
-
-    const t2 = DATA.tasks['T-02'];
-    if (t2) {
-        t2.robotCoords = pt.R12;
-        t2.targetCoords = pt.B3;
-        t2.path = [pt.B1, siteCoord(0.21, 0.81), siteCoord(0.345, 0.81), siteCoord(0.345, 0.56), pt.R12];
-        t2.futurePath = [pt.R12, pt.B3, siteCoord(0.57, 0.17), siteCoord(0.33, 0.17), pt.T2N3];
-        t2.targetLine = [pt.R12, pt.B3];
-        if (Array.isArray(t2.timeline?.nodes)) {
-            t2.timeline.nodes[0].coords = pt.B1;
-            t2.timeline.nodes[1].coords = pt.B3;
-            t2.timeline.nodes[2].coords = pt.T2N3;
-        }
-    }
-};
-applySiteLayout();
 
 const getInspectionPointIdByCoords = (coords) => {
     if (!Array.isArray(coords) || coords.length < 2) return null;
@@ -1143,7 +1054,7 @@ const pad2 = (n) => String(n).padStart(2, '0');
 const formatDateTime = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 const toMetricHistoryRecords = (metric) => {
     const values = Array.isArray(metric?.history) ? metric.history : [];
-    const base = new Date('2029-03-23T10:33:42');
+    const base = new Date(`${DATA.snapshot.date}T${DATA.snapshot.time}:00`);
     return values.map((value, idx) => {
         const dt = new Date(base.getTime() - idx * 24 * 60 * 60 * 1000);
         return { time: formatDateTime(dt), value };
@@ -1153,14 +1064,17 @@ const toMetricHistoryRecords = (metric) => {
 // UI Triggers
 function showTaskPopup(item) {
     const work = item.kind === 'work';
+    const execution = item.executions?.at(-1);
     const details = work ? [
         { label: '作业票号', value: item.ticketNo },
         { label: '作业区域', value: item.areaName },
         { label: '看护时段', value: item.window || '未排期', accent: true },
         { label: '看护方式', value: item.method },
+        { label: '作业核验', value: execution?.verification || '待核验' },
+        { label: '最近留证', value: execution?.evidence || '暂无记录' },
         { label: '关联巡检点', value: item.point?.name, target: item.pointId },
         { label: '执行机器人', value: item.robot || '待分配', target: item.robot },
-        ...(item.route ? [{ label: '跟随路线', value: item.route, target: item.point?.taskId, wide: true }] : [])
+        ...(item.route ? [{ label: '跟随路线', value: item.route, target: item.linkedTaskId, wide: true }] : [])
     ] : [
         { label: '任务编号', value: item.id },
         { label: '当前进度', value: item.prog || '--', accent: true },
@@ -1170,7 +1084,7 @@ function showTaskPopup(item) {
     ];
     const el = document.getElementById('map-popup-body');
     if (!el) return;
-    const stateLabel = item.status || (work ? GUARD_STATE_LABEL[item.state] : '') || item.state || '--';
+    const stateLabel = item.status || (work ? WORK_STATUS[item.state] : '') || item.state || '--';
     el.innerHTML = `
       <div class="map-popup task-popup ${work ? 'is-work' : 'is-patrol'}">
         <div class="tp-head">
@@ -1191,7 +1105,7 @@ function showTaskPopup(item) {
                     : `<b class="tp-kv-value">${detail.value || '未关联'}</b>`}
               </div>`).join('')}
           </div>
-          <div class="tp-foot"><span>${work ? '点击带 › 的字段可定位' : '点击带 › 的字段可定位巡检点'}</span><span class="tp-foot-id">${item.id}</span></div>
+          <div class="tp-foot"><span>点击带 › 的字段可定位</span><span class="tp-foot-id">${item.id}</span></div>
         </div>
       </div>`;
     el.querySelector('.popup-close-btn').onclick = closeMapPopup;
@@ -1212,15 +1126,22 @@ const setFocus = (type, id) => {
     state.lastClick = { type, id };
     setAlertPanelVisible(type === 'alert');
     if (type === 'all') {
+        state.autoRotate = false;
         state.lastClick = { type: null, id: null };
         state.viewMode = 'global';
         context.innerText = '全局场站';
         map.reset();
     } else if (type === 'node') {
-        const coords = id.split(',').map(Number);
-        const point = getInspectionPointIdByCoords(coords);
+        const task = DATA.tasks[state.currentTaskId];
+        const node = task?.timeline.nodes.find(entry => entry.coords.join(',') === id);
+        if (!node) return;
+        const point = getInspectionPointIdByCoords(node.coords);
         if (point) return locateFeature(point);
-        map.focus(coords);
+        state.lastClick = { type, id: state.currentTaskId, waypoint: node.coords };
+        revealFeature({ kind: 'route' });
+        context.innerText = task.bot + ' · ' + node.name;
+        map.focus(node.coords);
+        setTimelineVisible(true);
     } else {
         const item = siteFeatures().find(feature => feature.id === id);
         if (!item || !projectSite(item.coords, false)) return;
@@ -1245,7 +1166,7 @@ const setFocus = (type, id) => {
                 break;
             case 'alert':
                 state.currentAlertId = id;
-                if (item.taskId) withTaskSelection(item.taskId, DATA.tasks[item.taskId].bot);
+                if (DATA.tasks[item.taskId]) withTaskSelection(item.taskId, DATA.tasks[item.taskId].bot);
                 context.innerText = `告警 · ${item.device}`;
                 showAlertModal(item);
                 break;
@@ -1306,7 +1227,6 @@ if (confirmAlertBtn) confirmAlertBtn.onclick = () => {
             prevLevel: alt.level
         };
         alt.state = '已发单处置';
-        alt.level = 'warn';
         renderAll();
     }
 };
@@ -1751,11 +1671,12 @@ const renderTimeline = () => {
     if (!headerEl || !track) return;
 
     const bot = DATA.robots.find(r => r.id === t.bot);
-    const botStatusMap = { safe: '执行中', warn: '注意', danger: '故障', charging: '充电中' };
+    const botStatus = bot && ROBOT_BODY_STATE[robotState(bot)];
     const botStatusColor = { safe: 'safe-txt', warn: 'warn-txt', danger: 'danger-txt', charging: 'dim' };
 
     const activeNode = t.timeline.nodes.find(n => n.status === 'active') || t.timeline.nodes[0];
-    const postActionText = t.anomaly > 0 ? `<span class="danger-txt" style="display:flex; align-items:center;"><span class="dot danger" style="width:6px;height:6px;margin-right:4px;"></span>异常处置: 绕路前往下一个点位</span>` : `<span class="safe-txt" style="display:flex; align-items:center;"><span class="dot safe" style="width:6px;height:6px;margin-right:4px;"></span>状态正常: 继续前进</span>`;
+    const unresolved = DATA.alerts.filter(alert => alert.taskId === state.currentTaskId && isOpenAlert(alert));
+    const postActionText = `<span class="${unresolved.length ? 'warn-txt' : 'dim'}">未闭环告警 ${unresolved.length} 起</span>`;
 
     headerEl.innerHTML = `
         <div id="tl-focus-pivot" style="display:flex; justify-content:space-between; width:100%; cursor:pointer; align-items:center;" data-coords="${activeNode.coords.join(',')}">
@@ -1765,14 +1686,14 @@ const renderTimeline = () => {
                     ${bot ? `<span style="font-size:11px; color:var(--text-sub); margin-top:2px;">
                         <span class="${botStatusColor[bot.status]}">${bot.id}</span>
                         <span style="margin:0 8px;">•</span>
-                        <span style="color:var(--text-sub);">${botStatusMap[bot.status] || '待命'}</span>
+                        <span style="color:var(--text-sub);">${botStatus}</span>
                         <span style="margin:0 8px;">•</span>
                         <span style="color:var(--text-sub);">电量: ${bot.battery}%</span>
                     </span>` : ''}
                 </div>
             </div>
             <div style="display:flex; align-items:center; gap:20px; font-size:11px;">
-                <span>位置: <span style="color:var(--accent-titan)">${activeNode.name}</span></span>
+                <span>目标：<span style="color:var(--accent-titan)">${activeNode.name}</span></span>
                 ${postActionText}
             </div>
         </div>
@@ -1787,18 +1708,7 @@ const renderTimeline = () => {
     }
 
     let html = '<div class="f-line"></div>';
-    const rawNodes = [...(t.timeline.nodes || [])];
-    while (rawNodes.length < 5) {
-        const nextCoord = t.futurePath?.[rawNodes.length] || t.targetLine?.[1] || rawNodes[rawNodes.length - 1]?.coords || t.robotCoords;
-        rawNodes.push({
-            time: '待定',
-            name: rawNodes.length === 4 ? '终点' : `巡检点${rawNodes.length + 1}`,
-            res: '',
-            status: 'future',
-            coords: nextCoord
-        });
-    }
-    const nodes = rawNodes.map((n, idx, arr) => ({
+    const nodes = t.timeline.nodes.map((n, idx, arr) => ({
         ...n,
         _idx: idx,
         _posValue: n.pos ? Number(String(n.pos).replace('%', '')) : (arr.length <= 1 ? 50 : (idx / (arr.length - 1)) * 100)
@@ -1808,11 +1718,11 @@ const renderTimeline = () => {
 
     nodes.forEach(node => {
         let pExtra = node.pop ? 'pop-pulse' : '';
-        let resClass = (node.status === 'safe') ? 'safe-txt' : ((node.status === 'danger' || node.status === 'warn') ? 'danger-txt' : 'dim');
+        const resClass = { safe: 'safe-txt', danger: 'danger-txt', warn: 'warn-txt' }[node.status] || 'dim';
         let timeClass = (node.status === 'active') ? 'highlight' : (node.status === 'future' ? 'dim' : '');
         let nameClass = (node.status === 'active') ? 'highlight' : (node.status === 'future' ? 'dim' : '');
         let hasRobot = bot && node.status === 'active';
-        const isKeyNode = keyIdxSet.has(node._idx);
+        const isKeyNode = nodes.length <= 5 || keyIdxSet.has(node._idx);
         const isAlertMini = !isKeyNode && (node.status === 'warn' || node.status === 'danger' || !!node.alertId);
         const extraClass = `${hasRobot ? 'has-robot' : ''} ${isKeyNode ? 'key-node' : 'mini-node'} ${isAlertMini ? 'mini-alert' : ''}`;
 
@@ -1856,9 +1766,10 @@ const renderTimeline = () => {
 };
 
 const siteFeatures = () => getSiteFeatures(DATA, INSPECTION_POINT_COORDS);
-const updateMapLayers = () => map.update(siteFeatures(), state.mapUi, state.lastClick.id);
+const updateMapLayers = () => map.update(siteFeatures(), state.mapUi, state.lastClick.id, state.lastClick.waypoint);
 
 const classifyRiskCategory = (alert) => {
+    if (alert.category) return alert.category;
     const text = `${alert?.defect || ''}${alert?.loc || ''}${alert?.device || ''}`;
     if (/红外|热|温|测温/.test(text)) return 'infrared';
     if (/气|甲烷|硫化氢|co|voc|压力/.test(text.toLowerCase())) return 'gas';
@@ -1950,8 +1861,6 @@ const renderStats = () => {
     setText('risk-infrared', riskCats.infrared);
     setText('risk-gas', riskCats.gas);
     setText('risk-device', riskCats.device);
-    setText('equipment-health-rate', '128天');
-    setText('weather-summary', `${WEATHER_SNAPSHOT.condition} ${WEATHER_SNAPSHOT.temp}°C ${WEATHER_SNAPSHOT.wind} 湿度${WEATHER_SNAPSHOT.humidity}%`);
 
     document.querySelectorAll('[data-risk-cat]').forEach((item) => {
         const cat = item.dataset.riskCat;
@@ -1994,22 +1903,13 @@ const parseMetricValueParts = (raw) => {
 };
 
 const buildAttachmentRealtimeCardsHtml = (metrics = {}) => {
-    return Object.keys(ENV_METRIC_DEFS).map((key) => {
-        const metric = metrics[key] || {};
-        const realtime = metric.value || '--';
-        const values = [metric.value, ...(metric.history || [])].map((v) => parseMetricValueParts(v));
-        const maxNum = values.reduce((m, it) => Math.max(m, it.num), 0);
-        const maxUnit = values.find((it) => it.unit)?.unit || '';
-        return `
-          <div class="env-rt-card">
-            <div class="env-rt-title">${ENV_METRIC_DEFS[key].label}</div>
-            <div class="env-rt-minis">
-              <div class="env-rt-mini"><span>实时(机器)</span><b>${realtime}</b></div>
-            </div>
-            <div class="env-rt-max"><span>最大值</span><b>${maxNum}${maxUnit}</b></div>
-          </div>
-        `;
-    }).join('');
+    return `<div class="sample-row"><span>检测项</span><span>采集值</span><span>前 3 次最高</span></div>` +
+        Object.entries(ENV_METRIC_DEFS).map(([key, def]) => {
+            const metric = metrics[key];
+            const values = (metric?.history || []).filter(Boolean).map(parseMetricValueParts);
+            const maximum = values.length ? Math.max(...values.map(value => value.num)) + values[0].unit : '—';
+            return `<div class="sample-row"><span>${def.label}</span><b>${metric?.value || '—'}</b><span>${maximum}</span></div>`;
+        }).join('');
 };
 
 const computeEnvMetrics = () => {
@@ -2093,7 +1993,7 @@ const renderLeadershipPanels = () => {
           <div class="summary-item"><span class="s-label">充电中</span><span class="s-val">${robotBiz.charging}</span><span class="s-meta">充电状态</span></div>
           <div class="summary-item"><span class="s-label">临时任务</span><span class="s-val">${tempTaskCount}</span><span class="s-meta">临时插单</span></div>
           <div class="summary-item"><span class="s-label">机器人总数</span><span class="s-val">${totalRobots}</span><span class="s-meta">在册机器人</span></div>
-          <div class="summary-item"><span class="s-label">今日里程</span><span class="s-val">${todayMileage}km</span><span class="s-meta">总里程 ${totalMileage}km</span></div>
+          <div class="summary-item"><span class="s-label">今日里程</span><span class="s-val">${todayMileage}km</span><span class="s-meta">总里程 ${totalMileage} km</span></div>
           <div class="summary-item"><span class="s-label">平均时速</span><span class="s-val">${avgSpeed}km/h</span><span class="s-meta">当日均值</span></div>
         `;
     }
@@ -2180,94 +2080,133 @@ const renderLeadershipPanels = () => {
     }
 };
 
-const showAlertModal = (alert) => {
-    if (!alert) return;
+const detailOverlay = document.getElementById('alert-modal');
+const detailBody = document.getElementById('alert-modal-body');
+const detailClose = document.getElementById('alert-modal-close');
+let previousFocus = null;
 
-    const modal = document.getElementById('alert-modal');
-    const body = document.getElementById('alert-modal-body');
+const closeDetail = () => {
+    detailOverlay.style.display = 'none';
+    document.getElementById('app').inert = false;
+    document.getElementById('map-info-popup').inert = false;
+    if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+    previousFocus = null;
+};
 
-    if (!modal || !body) return;
+const showDetail = (title, description, content) => {
+    if (detailOverlay.style.display !== 'flex') previousFocus = document.activeElement;
+    document.getElementById('detail-title').textContent = title;
+    detailBody.innerHTML = `<p class="detail-description">${description}</p>${content || '<div class="empty-message">暂无记录</div>'}`;
+    detailBody.scrollTop = 0;
+    document.getElementById('app').inert = true;
+    document.getElementById('map-info-popup').inert = true;
+    detailOverlay.style.display = 'flex';
+    detailClose.focus({ preventScroll: true });
+};
 
-    const taskName = DATA.tasks[alert.taskId] ? DATA.tasks[alert.taskId].taskName : alert.taskId;
-    const botId = DATA.tasks[alert.taskId] ? DATA.tasks[alert.taskId].bot : '';
-    let lvlLabel = alert.level === 'danger' ? '严重' : (alert.level === 'warn' ? '警告' : '提示');
+const detailRow = (label, meta, stateLabel, target) => `
+    <button type="button" class="detail-row" data-locate="${target || ''}" ${target ? '' : 'disabled'}>
+      <span><strong>${label}</strong><span>${meta}</span></span><b>${stateLabel} ${target ? '›' : ''}</b>
+    </button>`;
+const detailFields = fields => `<dl class="detail-fields">${fields.map(([name, value]) =>
+    `<div><dt>${name}</dt><dd>${value || '暂无记录'}</dd></div>`).join('')}</dl>`;
 
-    body.innerHTML = `
-        <div class="alert-modal-content">
-            <div class="alert-ctx" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-                <div>
-                    <span class="a-time" style="color: var(--text-sub); font-family: var(--font-data); margin-right: 16px;">${alert.time}</span>
-                    <span class="a-level ${alert.level}" style="color: #fff; padding: 4px 12px; border-radius: 4px; font-size: 12px;">${lvlLabel}</span>
-                    <span class="a-state" style="color: var(--text-dim); font-size: 12px; margin-left: 12px;">${alert.state}</span>
-                </div>
-            </div>
-            
-            <div class="alert-desc" style="margin-bottom: 20px; line-height: 1.6;">
-                <p style="margin-bottom: 8px;"><strong><span class="danger-txt">[${alert.defect.split('(')[0]}]</span> 任务:</strong> ${taskName}</p>
-                <p style="margin-bottom: 8px;"><strong>机体:</strong> ${botId} | <strong>点位:</strong> ${alert.loc} (${alert.device})</p>
-                <p style="margin-bottom: 8px;"><strong style="color:var(--status-${alert.level});">缺陷详情:</strong> ${alert.defect}</p>
-                <div style="font-size: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed rgba(255,255,255,0.1);">
-                    上次(${alert.lastTime}): ${alert.lastResult} <span style="margin-left: 16px; color: var(--text-sub);">对比差异: ${alert.comp}</span>
-                </div>
-            </div>
-            
-            <div class="alert-evidence" style="margin-bottom: 20px;">
-                <div class="evi-tabs" style="margin-bottom: 12px;">
-                    <button class="e-tab active" data-mode="normal">可见光追踪</button>
-                    <button class="e-tab" data-mode="thermal">热红外追踪</button>
-                    <button class="e-tab" data-mode="video">巡检异状片段</button>
-                </div>
-                <div class="evi-frame" style="height: 240px; cursor: pointer; border: 1px solid var(--border-focus); border-radius: 4px; overflow: hidden;">
-                    <div class="evi-mock" style="background-image: url('${alert.bgImg}'); width: 100%; height: 100%; background-size: cover; background-position: center;"></div>
-                    <div class="target-box" style="position: absolute; top: 30%; left: 40%; width: 80px; height: 80px; border: 2px dashed var(--status-danger); box-shadow: 0 0 0 9999px rgba(0,0,0,0.3);">
-                        <span class="target-lbl" style="position: absolute; bottom: -24px; left: 0; font-size: 12px; color: var(--status-danger); white-space: nowrap; background: rgba(0,0,0,0.5); padding: 2px 8px;">${alert.targetLabel}</span>
-                    </div>
-                </div>
-                <div style="font-size: 12px; margin-top: 8px; display: flex; justify-content: space-between;">
-                    <span class="${alert.eviClass}">${alert.eviResult}</span>
-                    <span style="color: var(--accent-titan); cursor: pointer;">点击图片放大查看</span>
-                </div>
-            </div>
-            
-            <div class="alert-actions" style="display: flex; gap: 12px; justify-content: flex-end;">
-                <button class="btn-action secondary" onclick="showAlertDetailOnly('${alert.id}')" style="padding: 8px 24px; background: rgba(255,255,255,0.1); color: var(--text-main); border: 1px solid var(--border-subtle); border-radius: 4px; cursor: pointer; font-size: 14px;">查看详情</button>
-                <button class="btn-action primary" onclick="goDispatchCenter('${botId}')" style="padding: 8px 24px; background: var(--status-danger); color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 14px;">前往调度台</button>
-            </div>
-        </div>
-    `;
+const showAlertModal = alert => {
+    const task = DATA.tasks[alert.taskId];
+    const check = getMetrics().quality.due.find(check => check.target === alert.id);
+    const evidence = check?.latest?.evidence;
+    const evidenceState = evidence ? `已留存 · ${evidence}（演示）`
+        : check?.outcome === 'blocked' ? '无有效读数，待补检' : '证据待核验';
+    showDetail(alert.defect, `${ALARM_LEVEL_LABEL[alert.level]} · ${alert.state}　${alert.id}　${DATA.snapshot.date} ${alert.time}`,
+        detailFields([
+            ['设备与位置', `${alert.device} · ${alert.loc}`],
+            ['巡检任务', task ? `${task.bot} · ${task.taskName}` : '未关联'],
+            ['责任班组', alert.owner || '待分派'], ['下一步', alert.next],
+            ['本次记录', alert.eviResult], ['上次记录', `${alert.lastTime} · ${alert.lastResult}`],
+            ['证据状态', evidenceState],
+            ['检查项', check?.name]
+        ]) + `<div class="detail-actions">
+          ${evidence && alert.bgImg ? `<button type="button" data-evidence="${alert.id}">查看演示影像</button>` : ''}
+          <button type="button" data-location-only>查看告警位置</button>
+          ${task ? `<button type="button" data-locate="${alert.taskId}">查看巡检路线</button>` : ''}
+        </div>`);
+};
 
-    modal.style.display = 'flex';
+const showAlertList = category => {
+    const { open, critical } = getMetrics().alerts;
+    const alerts = category === 'critical' ? critical : open.filter(alert => !category || classifyRiskCategory(alert) === category);
+    const title = category === 'critical' ? '未闭环严重告警' : RISK_CATEGORY_LABEL[category] || '未闭环告警';
+    showDetail(title, `共 ${alerts.length} 起，包含已发单但尚未关闭的告警。`,
+        alerts.map(alert => detailRow(`${alert.time}　${alert.defect}`,
+            `${alert.device} · ${alert.owner || '待分派'} · ${alert.next}`, `${ALARM_LEVEL_LABEL[alert.level]} · ${alert.state}`, alert.id)).join(''));
+};
 
-    // 绑定标签切换事件
-    body.querySelectorAll('.e-tab').forEach(tab => {
-        tab.onclick = (e) => {
-            e.stopPropagation();
-            body.querySelectorAll('.e-tab').forEach(t => t.classList.remove('active'));
-            tab.classList.add('active');
-        };
-    });
+const showSampleDetail = (id, system) => {
+    const unit = DATA.businessOntology.units.find(unit => unit.id === id);
+    const item = unit.comparisons.find(item => item.system === system);
+    const result = compareSamples(item);
+    const reading = sample => sample && Number.isFinite(sample.value)
+        ? `${formatNumber(sample.value, item.precision)} ${sample.unit || '单位待核'} · ${sample.time || '时间未知'} · ${sample.quality === 'valid' ? '有效' : '待复核'}` : '暂无数据';
+    showDetail(`${unit.name} · ${item.metric}`, '演示数据，现场系统映射和报警阈值尚未确认。偏差仅供对照。', detailFields([
+        [`远端 · ${system}`, reading(item.remote)], ['机器人采集', reading(item.robot)],
+        ['偏差（机器人减远端）', result.reason || `${formatDelta(item)} ${result.unit}`],
+        ['装置设备', unit.objects.map(o => `${o.name} ${o.count} 台`).join(' · ')]
+    ]));
+};
 
-    // 绑定图片点击事件
-    const eviFrame = body.querySelector('.evi-frame');
-    if (eviFrame) {
-        eviFrame.onclick = (e) => {
-            e.stopPropagation();
-            const thumbs = [
-                { img: alert.bgImg, label: '阀体外观' },
-                { img: makeMockImg(`${alert.device} 热斑`, '#4b1f1f', '#7a3f2f'), label: '热异常' },
-                { img: makeMockImg(`${alert.device} 接线端子`, '#213045', '#3d6288'), label: '接线端子' },
-                { img: makeMockImg(`${alert.device} 仪表区`, '#2b3341', '#4d6076'), label: '仪表区' }
-            ];
-            openEvidenceModal({
-                image: alert.bgImg,
-                title: `${alert.device} ${botId} | ${alert.time}`,
-                device: alert.device,
-                meta: `${botId} | ${alert.time}`,
-                thumbs
-            });
-        };
+const showMetricDetail = key => {
+    const { quality, guards, fleet } = getMetrics();
+    if (key === 'alerts') return showAlertList();
+    if (key === 'critical') return showAlertList('critical');
+    if (key === 'quality' || key === 'gaps') {
+        const checks = quality.due.filter(check => key === 'quality' || check.outcome !== 'valid');
+        const summary = `截至 ${DATA.snapshot.time}，应检 ${quality.due.length} 项，有效 ${quality.valid} 项。检出异常且证据有效的检查也计入有效巡检。`;
+        showDetail(key === 'quality' ? '有效巡检率 · 到期明细' : '巡检缺口 · 待核与补检', summary,
+            checks.map(check => {
+                const schedule = DATA.patrolSchedules.find(item => item.id === check.scheduleId);
+                const outcome = check.outcome;
+                const note = { missed: '到期无执行记录，需补检', blocked: check.latest?.reason, valid: check.latest?.evidence, unknown: '记录不完整，待核验' }[outcome];
+                return detailRow(`${check.name} · ${check.due} 到期`, `${schedule?.robotId || '待分配'} · ${note}`, CHECK_LABEL[outcome], check.target);
+            }).join(''));
+    } else if (key === 'patrols') {
+        const schedules = DATA.patrolSchedules;
+        const unassigned = schedules.filter(item => item.state === 'pending' && !item.robotId).length;
+        showDetail('巡检任务 · 当日排期', `共 ${schedules.length} 项，待执行任务中有 ${unassigned} 项尚未分配机器人。点击执行中的任务查看路线。`,
+            schedules.map(item => detailRow(`${item.id} · ${item.name}`, `${item.type} · ${item.window} · ${item.robotId || '待分配'}`,
+                PATROL_STATUS[item.state] || '待核', item.taskId)).join(''));
+    } else if (key === 'guards') {
+        showDetail('作业看护 · 当日排期', `${guards.permits} 张作业票，${guards.tasks} 项任务，已启动 ${guards.executions} 次执行。跟随巡检共用执行车辆。`,
+            DATA.workTickets.map(task => detailRow(`${task.name} · ${task.areaName}`,
+                `${task.ticketNo} · ${task.window} · ${task.robotId || '待分配'}`, WORK_STATUS[task.state] || '待核', task.id)).join(''));
+    } else if (key === 'fleet') {
+        showDetail('机器人 · 调度状态', `可立即调度 ${fleet.ready} 台。仅统计在线待机、无任务占用且已确认可调度的机器人。`,
+            DATA.robots.map(robot => detailRow(`${robot.id} · ${robot.robotType}`,
+                `${robot.online === true ? '在线' : robot.online === false ? '离线' : '未上报'} · ${DATA.tasks[robot.taskId]?.taskName || robot.task || '暂无任务'}`,
+                ROBOT_BODY_STATE[robotState(robot)], robot.id)).join(''));
     }
 };
+
+// Detail views are read-only. The selected row leads back to the corresponding map feature.
+document.getElementById('app').addEventListener('click', event => {
+    const button = event.target.closest('[data-detail], .side-alert[data-alert]');
+    if (button?.dataset.detail) showMetricDetail(button.dataset.detail);
+    if (button?.dataset.alert) locateFeature(button.dataset.alert);
+});
+detailBody.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.evidence) {
+        const alert = DATA.alerts.find(item => item.id === button.dataset.evidence);
+        openEvidenceModal({ image: alert.bgImg, title: `${alert.id} · 演示影像`, device: alert.device, meta: alert.eviResult });
+    }
+    if (button.hasAttribute('data-location-only')) closeDetail();
+    if (button.dataset.locate) {
+        closeDetail();
+        locateFeature(button.dataset.locate);
+    }
+});
+detailClose.onclick = closeDetail;
+detailOverlay.onclick = event => { if (event.target === detailOverlay) closeDetail(); };
 
 const confirmAlert = (alertId) => {
     const alt = DATA.alerts.find(a => a.id === alertId);
@@ -2278,7 +2217,6 @@ const confirmAlert = (alertId) => {
             prevLevel: alt.level
         };
         alt.state = '已发单处置';
-        alt.level = 'warn';
         renderAll();
         document.getElementById('alert-modal').style.display = 'none';
     }
@@ -2392,83 +2330,69 @@ const openEnvMetricModal = (metricKey) => {
 // Follows docs/dashboard-direction.md: 01 机器人 / 02 巡检任务（四轮·挂轨） /
 // 03 作业看护 / 04 边巡边检 / 05 装置情况（报警概览 + 装置对比）.
 const ROBOT_BODY_STATE = {
-    executing: { label: '执行中', cls: 'executing' },
-    returning: { label: '返航中', cls: 'returning' },
-    charging: { label: '充电中', cls: 'charging' },
-    fault: { label: '故障', cls: 'fault' },
-    standby: { label: '待机', cls: 'standby' }
+    executing: '执行中', returning: '返航中', charging: '充电中', fault: '故障',
+    standby: '待机', offline: '离线', unknown: '未上报'
 };
-const GUARD_STATE_LABEL = { guarding: '看护中', pending: '待执行', completed: '已完成' };
-const RISK_CATEGORY_LABEL = { infrared: '热成像异常', gas: '气体异常', device: '设备异常', safeBehavior: '安全行为' };
+const RISK_CATEGORY_LABEL = { device: '设备异常', infrared: '热成像', gas: '气体异常', safeBehavior: '安全行为', capture: '采集失败' };
 const ALARM_LEVEL_LABEL = { danger: '严重', warn: '警告', info: '提示' };
+const CHECK_LABEL = { valid: '有效', missed: '漏检', blocked: '不可检', unknown: '待核' };
 
-const getRobotBodyState = (robot) => {
-    if (!robot) return 'standby';
-    if (robot.status === 'danger' || /故障/.test(robot.label || '')) return 'fault';
-    if (robot.status === 'charging' || /充电/.test(robot.label || '')) return 'charging';
-    if (/返航/.test(robot.label || '')) return 'returning';
-    if (robot.taskId) return 'executing';
-    return 'standby';
+const getMetrics = () => ({
+    alerts: alertSummary(DATA.alerts),
+    quality: inspectionQuality(DATA.inspectionChecks, DATA.snapshot.time),
+    guards: guardSummary(DATA.workTickets),
+    fleet: fleetSummary(DATA.robots, DATA.workTickets, DATA.patrolSchedules)
+});
+
+const renderCommandSummary = ({ alerts, quality, guards, fleet }) => {
+    document.getElementById('snapshot-time').textContent = `快照 ${DATA.snapshot.date} ${DATA.snapshot.time}`;
+    const gaps = quality.missed + quality.blocked + quality.unknown;
+    const stats = [
+        ['alerts', '未闭环严重告警', alerts.critical.length, '起', `全部未闭环 ${alerts.open.length} 起 · 已发单 ${alerts.dispatched} 起`, alerts.critical.length ? 'danger' : 'neutral'],
+        ['quality', '有效巡检率', quality.rate ?? '—', quality.rate === null ? '' : '%', `已到期 ${quality.due.length} 项 · 有效 ${quality.valid} 项`, 'cyan'],
+        ['gaps', '待补检与核验', gaps, '项', `漏检 ${quality.missed} · 不可检 ${quality.blocked}${quality.unknown ? ` · 待核 ${quality.unknown}` : ''}`, gaps ? 'warn' : 'neutral'],
+        ['guards', '正在看护', guards.guarding, '项', `待执行 ${guards.pending} · 挂起 ${guards.paused} · 终止 ${guards.terminated}`, guards.paused || guards.terminated ? 'warn' : 'green'],
+        ['fleet', '可调度机器人', fleet.ready, '台', `执行中 ${fleet.executing} · 充电 ${fleet.charging} · 故障 ${fleet.fault}`, fleet.ready ? 'cyan' : 'warn']
+    ];
+    document.getElementById('command-summary').innerHTML = stats.map(([key, label, value, unit, meta, tone]) => `
+        <button type="button" class="command-stat tone-${tone}" data-detail="${key}">
+          <span class="cs-text"><strong>${label}</strong><span>${meta}</span></span>
+          <span class="cs-value"><b>${value}</b>${unit}</span>
+        </button>`).join('');
 };
 
-const renderRobotBody = () => {
+const renderRobotBody = ({ fleet }) => {
+    const robots = DATA.robots;
+    document.getElementById('fleet-total').textContent = `在线 ${fleet.online} / 在册 ${robots.length} 台`;
     const kpis = document.getElementById('robot-body-kpis');
-    const statusStrip = document.getElementById('robot-status-strip');
+    const counts = ['executing', 'charging', 'fault', 'standby', 'returning', 'offline', 'unknown'];
+    const activeStates = counts.filter(key => fleet[key] || (key === 'standby' && !fleet.unknown && !fleet.offline));
+    kpis.innerHTML = activeStates.map(key => `
+        <span class="rb-kpi is-${key}">${ROBOT_BODY_STATE[key]}<b>${fleet[key]}</b></span>`).join('');
     const list = document.getElementById('robot-body-list');
-    const vars = document.getElementById('robot-vars');
-    const payload = document.getElementById('robot-payload');
-    if (!kpis || !statusStrip || !list || !vars || !payload) return;
-
-    const total = DATA.robots.length;
-    const counts = { executing: 0, returning: 0, charging: 0, fault: 0, standby: 0 };
-    DATA.robots.forEach((robot) => { counts[getRobotBodyState(robot)] += 1; });
-    const online = DATA.robots.filter((robot) => robot.online !== false).length;
-
-    kpis.innerHTML = [
-        { label: '在册数量', value: total, tone: 'gold' },
-        { label: '在线', value: online, tone: 'cyan' },
-        { label: '执行中', value: counts.executing, tone: 'green' },
-        { label: '异常', value: counts.fault, tone: counts.fault ? 'red' : 'dim' }
-    ].map((item) => `
-        <div class="rb-kpi tone-${item.tone}">
-          <span class="rb-kpi-label">${item.label}</span>
-          <span class="rb-kpi-value"><b>${item.value}</b><i>台</i></span>
-        </div>`).join('');
-
-    statusStrip.innerHTML = '<span class="rbs-label">状态</span>' + Object.entries(ROBOT_BODY_STATE)
-        .filter(([key]) => counts[key] > 0)
-        .map(([key, meta]) => `<span class="rbs-item is-${meta.cls}"><i></i>${meta.label}<b>${counts[key]}</b></span>`).join('');
-
-    list.innerHTML = DATA.robots.map((robot) => {
-        const state = ROBOT_BODY_STATE[getRobotBodyState(robot)];
-        const mile = ROBOT_MILEAGE_KM[robot.id] || 0;
+    list.innerHTML = robots.map(robot => {
+        const status = robotState(robot);
+        const mile = ROBOT_MILEAGE_KM[robot.id];
+        const battery = Number.isFinite(robot.battery) ? robot.battery : null;
         return `
-          <button type="button" class="rb-row rb-robot is-${state.cls}" data-robot="${robot.id}" title="${robot.model || robot.robotType}">
+          <button type="button" class="rb-row rb-robot is-${status}" data-robot="${robot.id}" title="${robot.model || robot.robotType}">
             <span class="rb-id"><b>${robot.id}</b><i class="rb-type">${robot.robotType}</i></span>
-            <span class="rb-state"><i class="rb-dot"></i>${state.label}</span>
-            <span class="rb-batt"><span class="rb-batt-track"><span class="rb-batt-fill" style="width:${robot.battery}%"></span></span><b>${robot.battery}%</b></span>
-            <span class="rb-mile">${mile.toLocaleString('en-US')} km</span>
+            <span class="rb-state"><i class="rb-dot"></i>${ROBOT_BODY_STATE[status]}</span>
+            <span class="rb-batt"><span class="rb-batt-track"><span class="rb-batt-fill" style="width:${battery ?? 0}%"></span></span><b>${battery === null ? '—' : battery + '%'}</b></span>
+            <span class="rb-mile">${mile == null ? '—' : mile.toLocaleString('en-US') + ' km'}</span>
           </button>`;
-    }).join('');
-    list.querySelectorAll('[data-robot]').forEach((btn) => {
+    }).join('') || '<div class="empty-message">暂无机器人记录</div>';
+    list.querySelectorAll('[data-robot]').forEach(btn => {
         btn.onclick = () => setFocus('robot', btn.dataset.robot);
     });
-
-    const avgBattery = Math.round(DATA.robots.reduce((sum, robot) => sum + robot.battery, 0) / total);
-    const totalMileage = DATA.robots.reduce((sum, robot) => sum + (ROBOT_MILEAGE_KM[robot.id] || 0), 0);
-    vars.innerHTML = [
-        ['平均电量', `${avgBattery}%`],
-        ['累计里程', `${totalMileage.toLocaleString('en-US')} km`],
-        ['今日里程', '286 km'],
-        ['累计运行', '1,258 h']
-    ].map(([label, value]) => `<div class="rb-var"><span>${label}</span><b>${value}</b></div>`).join('');
-
-    const gas = ATTACHMENT_SUMMARY_BASE.gasSensors;
-    const gimbal = ATTACHMENT_SUMMARY_BASE.gimbals;
-    payload.innerHTML = `
-      <span class="rpl-label">挂载</span>
-      <span class="rpl-item"><b>气体传感器</b> ${gas.total}<em>正常 ${gas.normal} · 离线 ${gas.offline}</em></span>
-      <span class="rpl-item"><b>云台</b> ${gimbal.total}<em>正常 ${gimbal.normal} · 离线 ${gimbal.offline}</em></span>`;
+    const sumKm = read => robots.length && robots.every(robot => Number.isFinite(read(robot)))
+        ? robots.reduce((sum, robot) => sum + read(robot), 0).toLocaleString('en-US') + ' km' : '—';
+    document.getElementById('robot-vars').innerHTML = `
+        <span>当日里程 <b>${sumKm(robot => robot.dayKm)}</b></span>
+        <span>累计里程 <b>${sumKm(robot => ROBOT_MILEAGE_KM[robot.id])}</b></span>`;
+    const { gasSensors, gimbals } = ATTACHMENT_SUMMARY_BASE;
+    document.getElementById('robot-payload').innerHTML = [[gasSensors, '气体探头'], [gimbals, '云台']].map(([item, name]) =>
+        `<span>${name} ${item.total} <b>离线 ${item.offline}</b></span>`).join('');
 };
 
 const toMinuteRange = (text) => {
@@ -2485,7 +2409,7 @@ const renderGuardCalendar = (tickets) => {
         .map((ticket) => ({ ticket, range: toMinuteRange(ticket.window) }))
         .filter((item) => item.range);
     if (!ranged.length) {
-        host.innerHTML = '<div class="gc-empty">今日暂无看护排期</div>';
+        host.innerHTML = '<div class="gc-empty">当日暂无看护排期</div>';
         return;
     }
     const start = Math.min(...ranged.map((item) => item.range[0]));
@@ -2493,13 +2417,16 @@ const renderGuardCalendar = (tickets) => {
     const hourStart = Math.floor(start / 60) * 60;
     const hourEnd = Math.ceil(end / 60) * 60;
     const span = Math.max(60, hourEnd - hourStart);
-    const tickStep = span > 360 ? 120 : 60;
+    const tickStep = Math.max(60, Math.ceil(span / 360) * 60);
     const ticks = [];
     for (let minute = hourStart; minute <= hourEnd; minute += tickStep) ticks.push(minute);
     if (ticks[ticks.length - 1] !== hourEnd) ticks.push(hourEnd);
-    const now = new Date();
-    const dateLabel = `${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} 周${'日一二三四五六'[now.getDay()]}`;
+    const [hour, minute] = DATA.snapshot.time.split(':').map(Number);
+    const now = hour * 60 + minute;
+    const marker = now >= hourStart && now <= hourEnd
+        ? `<i class="gc-now" style="left:${(now - hourStart) / span * 100}%"></i>` : '';
 
+    const legend = Object.keys(WORK_STATUS).filter(key => tickets.some(ticket => ticket.state === key));
     const rows = DATA.robots.map((robot) => {
         const assigned = ranged.filter(({ ticket }) => ticket.robotId === robot.id);
         const blocks = assigned.map(({ ticket, range }) => {
@@ -2507,20 +2434,20 @@ const renderGuardCalendar = (tickets) => {
             const width = (range[1] - range[0]) / span * 100;
             const narrow = width < 13;
             const label = narrow ? ticket.name.slice(0, 2) : ticket.name;
-            return `<button type="button" class="gc-task is-${ticket.state}${narrow ? ' is-narrow' : ''}" data-work="${ticket.id}" style="left:${left}%;width:${width}%" title="${ticket.name} · ${ticket.window} · ${GUARD_STATE_LABEL[ticket.state] || ticket.state}"><b>${label}</b>${narrow ? '' : `<span>${ticket.window}</span>`}</button>`;
+            return `<button type="button" class="gc-task is-${ticket.state}${narrow ? ' is-narrow' : ''}" data-work="${ticket.id}" style="left:${left}%;width:${width}%" title="${ticket.name} · ${ticket.window} · ${WORK_STATUS[ticket.state] || ticket.state}"><b>${label}</b></button>`;
         }).join('');
         return `<div class="gc-row${assigned.length ? '' : ' is-idle'}">
             <div class="gc-res"><b>${robot.id}</b><span>${robot.robotType}</span></div>
-            <div class="gc-track">${blocks || '<span class="gc-idle">空闲</span>'}</div>
+            <div class="gc-track">${blocks || '<span class="gc-idle">无看护排期</span>'}${marker}</div>
           </div>`;
     }).join('');
 
     host.innerHTML = `
       <div class="gc-head">
-        <span class="gc-title">今日看护排期</span>
-        <span class="gc-meta"><span class="gc-date">${dateLabel}</span><span class="gc-legend"><i class="is-guarding"></i>看护中<i class="is-pending"></i>待执行<i class="is-completed"></i>已完成</span></span>
+        <span class="gc-title">当日看护排期</span>
+        <span class="gc-legend">${legend.map(key => `<i class="is-${key}"></i>${WORK_STATUS[key]}`).join('')}</span>
       </div>
-      <div class="gc-axis"><span class="gc-res-label">车辆</span><div class="gc-ticks">${ticks.map((minute) => `<span>${toClockLabel(minute)}</span>`).join('')}</div></div>
+      <div class="gc-axis"><span class="gc-res-label">车辆</span><div class="gc-ticks">${ticks.map((minute) => `<span style="left:${(minute - hourStart) / span * 100}%">${toClockLabel(minute)}</span>`).join('')}</div></div>
       <div class="gc-rows" style="--gc-hours:${Math.max(1, Math.round(span / 60))}">${rows}</div>`;
 
     host.querySelectorAll('[data-work]').forEach((btn) => {
@@ -2528,37 +2455,26 @@ const renderGuardCalendar = (tickets) => {
     });
 };
 
-const renderGuardTasks = () => {
-    const summaryEl = document.getElementById('guard-summary');
+const renderGuardTasks = ({ guards }) => {
+    const tickets = DATA.workTickets;
+    document.getElementById('guard-permits').textContent = `${guards.permits} 张作业票 · ${guards.executions} 次执行`;
+    const summary = [['任务', guards.tasks], ['看护中', guards.guarding], ['待执行', guards.pending], ['已完成', guards.completed]];
+    document.getElementById('guard-summary').innerHTML = summary.map(([label, value]) =>
+        `<div class="guard-stat"><span>${label}</span><b>${value}</b></div>`).join('');
     const activeEl = document.getElementById('guard-active');
-    const calendarEl = document.getElementById('guard-calendar');
-    if (!summaryEl || !activeEl || !calendarEl) return;
-    const tickets = DATA.workTickets || [];
-    const counts = { guarding: 0, pending: 0, completed: 0 };
-    tickets.forEach((ticket) => { if (counts[ticket.state] !== undefined) counts[ticket.state] += 1; });
-    const scheduledCount = tickets.filter((ticket) => ticket.scheduled !== false).length;
-    const active = tickets.find((ticket) => ticket.state === 'guarding');
-
-    summaryEl.innerHTML = [
-        { value: tickets.length, label: '作业看护' },
-        { value: counts.guarding, label: '执行中' },
-        { value: counts.completed, label: '已执行' },
-        { value: scheduledCount, label: '已排期' }
-    ].map((item) => `<div class="guard-stat"><b>${item.value}</b><span>${item.label}</span></div>`).join('');
-
+    const active = tickets.find(ticket => ticket.state === 'paused') || tickets.find(ticket => ticket.state === 'guarding');
     if (active) {
+        const method = active.method === 'daily' ? `跟随 ${active.linkedTaskId || '待关联巡检'}` : '指定看护';
         activeEl.innerHTML = `
-          <div class="guard-active-label"><i></i>当前执行中</div>
-          <button type="button" class="guard-active-card" data-work="${active.id}">
-            <span class="gac-main"><b>${active.id} · ${active.name}</b><span>${active.areaName} · ${active.robotId || '待分配'}</span></span>
-            <span class="gac-time">${active.window || '--'}</span>
+          <button type="button" class="guard-active-card is-${active.state}" data-work="${active.id}">
+            <span class="gac-main"><b>${active.areaName} · ${active.name}</b><span>${active.robotId || '待分配'} · ${method}</span></span>
+            <span class="gac-time"><b>${WORK_STATUS[active.state]}</b>${active.window || '未排期'}</span>
           </button>`;
         activeEl.querySelector('[data-work]').onclick = () => setFocus('work', active.id);
     } else {
-        activeEl.innerHTML = '<div class="guard-empty">当前没有执行中的作业看护</div>';
+        activeEl.innerHTML = '<div class="empty-message">当前没有进行中的作业看护</div>';
     }
-
-    renderGuardCalendar(tickets);
+    renderGuardCalendar(tickets.filter(ticket => ticket.scheduled === true));
 };
 
 const renderPatrolDeck = () => {
@@ -2569,9 +2485,9 @@ const renderPatrolDeck = () => {
     const totals = { running: 0, pending: 0, completed: 0 };
     schedules.forEach((item) => { if (totals[item.state] !== undefined) totals[item.state] += 1; });
     totalsEl.innerHTML = `
-      <span>今日排期 <b>${schedules.length}</b></span>
+      <button type="button" class="detail-link" data-detail="patrols">当日排期 <b>${schedules.length}</b> ›</button>
       <span class="pt-running">执行中 <b>${totals.running}</b></span>
-      <span class="pt-pending">待执行 <b>${totals.pending}</b></span>
+      <span class="pt-pending">待执行 <b>${totals.pending}</b>（待分配 ${schedules.filter(schedule => schedule.state === 'pending' && !schedule.robotId).length}）</span>
       <span class="pt-completed">已完成 <b>${totals.completed}</b></span>`;
 
     colsEl.innerHTML = ['四轮', '挂轨'].map((type) => {
@@ -2597,7 +2513,7 @@ const renderPatrolDeck = () => {
               <span class="pd-type-name"><i class="pd-type-icon"></i>${type}</span>
               <span class="pd-type-stats"><span>排期 <b>${list.length}</b></span><span class="is-running">执行中 <b>${typeCounts.running}</b></span><span class="is-pending">待执行 <b>${typeCounts.pending}</b></span><span class="is-completed">已完成 <b>${typeCounts.completed}</b></span></span>
             </header>
-            <div class="pd-rows">${rows || '<span class="pd-empty">今日暂无排期</span>'}</div>
+            <div class="pd-rows">${rows || '<span class="pd-empty">暂无待执行或进行中的任务</span>'}</div>
           </section>`;
     }).join('');
 
@@ -2607,7 +2523,7 @@ const renderPatrolDeck = () => {
 };
 
 const ALERT_PAGE_SIZE = 3;
-const getAlertPageCount = () => Math.max(1, Math.ceil((DATA.alerts?.length || 0) / ALERT_PAGE_SIZE));
+const getAlertPageCount = () => Math.max(1, document.querySelectorAll('#side-inspect-list .alert-page').length);
 
 const syncAlertCarouselUi = () => {
     const pager = document.getElementById('side-inspect-pager');
@@ -2626,11 +2542,11 @@ const syncAlertCarouselUi = () => {
 const goAlertPage = (page, { smooth = true } = {}) => {
     const listEl = document.getElementById('side-inspect-list');
     if (!listEl) return;
-    const items = listEl.querySelectorAll('.side-alert');
+    const items = listEl.querySelectorAll('.alert-page');
     const count = getAlertPageCount();
     if (!items.length) return;
     const next = ((page % count) + count) % count;
-    const target = items[Math.min(next * ALERT_PAGE_SIZE, items.length - 1)];
+    const target = items[next];
     const top = Math.max(0, target.offsetTop - items[0].offsetTop);
     state.alertCarouselPage = next;
     listEl.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
@@ -2645,9 +2561,7 @@ const initAlertCarousel = () => {
         if (scrollFrame) return;
         scrollFrame = requestAnimationFrame(() => {
             scrollFrame = 0;
-            const items = listEl.querySelectorAll('.side-alert');
-            if (items.length <= ALERT_PAGE_SIZE) return;
-            const step = Math.max(1, items[ALERT_PAGE_SIZE].offsetTop - items[0].offsetTop);
+            const step = Math.max(1, listEl.clientHeight);
             const page = Math.min(getAlertPageCount() - 1, Math.max(0, Math.round(listEl.scrollTop / step)));
             if (page !== state.alertCarouselPage) {
                 state.alertCarouselPage = page;
@@ -2659,10 +2573,12 @@ const initAlertCarousel = () => {
     listEl.addEventListener('wheel', markInteraction, { passive: true });
     listEl.addEventListener('touchstart', markInteraction, { passive: true });
     listEl.addEventListener('pointerdown', markInteraction, { passive: true });
-    listEl.addEventListener('pointerenter', () => { state.alertCarouselHover = true; });
-    listEl.addEventListener('pointerleave', () => {
+    const panel = listEl.closest('.side-alerts-panel');
+    panel.addEventListener('pointerdown', markInteraction, { passive: true });
+    panel.addEventListener('pointerenter', () => { state.alertCarouselHover = true; });
+    panel.addEventListener('pointerleave', () => {
         state.alertCarouselHover = false;
-        state.alertCarouselPauseUntil = Date.now() + 2500;
+        state.alertCarouselPauseUntil = Math.max(state.alertCarouselPauseUntil, Date.now() + 2500);
     });
     listEl.addEventListener('focus', markInteraction);
     listEl.addEventListener('keydown', (event) => {
@@ -2678,146 +2594,124 @@ const initAlertCarousel = () => {
     });
     if (alertCarouselTimer) clearInterval(alertCarouselTimer);
     alertCarouselTimer = setInterval(() => {
-        if (document.hidden || state.alertCarouselHover || Date.now() < state.alertCarouselPauseUntil) return;
+        if (document.hidden || state.alertCarouselPaused || state.alertCarouselHover || Date.now() < state.alertCarouselPauseUntil) return;
+        if (listEl.contains(document.activeElement) || detailOverlay.style.display === 'flex') return;
         if (getAlertPageCount() <= 1) return;
         goAlertPage(state.alertCarouselPage + 1);
     }, 5000);
 };
 
-const renderEdgeInspection = () => {
-    const summaryEl = document.getElementById('side-inspect-summary');
+const alertRow = alert => {
+    const critical = alert.level === 'danger';
+    return `
+      <button type="button" class="side-alert is-${alert.level}${state.currentAlertId === alert.id ? ' selected' : ''}" data-alert="${alert.id}">
+        <span class="sa-top"><span class="sa-level">${ALARM_LEVEL_LABEL[alert.level] || '待核'}</span><strong>${alert.defect}</strong><time>${alert.time}</time></span>
+        <span class="sa-meta"><span>${alert.device} · ${alert.owner || '待分派'}</span><b>${alert.state || '状态待核'}</b></span>
+        ${critical ? `<span class="sa-next">${alert.loc || '位置待核'} · ${alert.next || '待明确下一步'}</span>` : ''}
+      </button>`;
+};
+
+const renderEdgeInspection = ({ alerts }) => {
     const listEl = document.getElementById('side-inspect-list');
     const pager = document.getElementById('side-inspect-pager');
-    const viewport = document.getElementById('side-alert-viewport');
-    if (!summaryEl || !listEl || !pager) return;
-    const alerts = DATA.alerts || [];
-    const danger = alerts.filter((alert) => alert.level === 'danger').length;
-    const warn = alerts.filter((alert) => alert.level === 'warn').length;
-    const pending = alerts.filter((alert) => ['未确认', '待复核'].includes(alert.state)).length;
-    summaryEl.innerHTML = `
-      <span class="sis-main">发现警告 <b>${alerts.length}</b> 条</span>
-      <span class="sis-meta"><span class="sis-danger">严重 ${danger}</span><span class="sis-warn">警告 ${warn}</span><span>待处理 ${pending}</span></span>`;
-    listEl.innerHTML = alerts.map((alert) => {
-        const level = ALARM_LEVEL_LABEL[alert.level] || '提示';
-        const title = String(alert.defect || '').split(/[(（]/)[0];
-        return `
-          <button type="button" class="side-alert is-${alert.level}${state.currentAlertId === alert.id ? ' selected' : ''}" data-alert="${alert.id}">
-            <span class="sa-top"><span class="sa-level">${level}</span><strong class="sa-title">${title}</strong><span class="sa-time">${alert.time}</span></span>
-            <span class="sa-meta"><span class="sa-device">${alert.device}</span><span class="sa-sep">·</span><span>${alert.loc}</span><span class="sa-state">${alert.state}</span></span>
-          </button>`;
-    }).join('');
-    listEl.querySelectorAll('[data-alert]').forEach((btn) => {
-        btn.onclick = () => setFocus('alert', btn.dataset.alert);
-    });
-
-    const pageCount = getAlertPageCount();
-    const selectedIndex = alerts.findIndex((alert) => alert.id === state.currentAlertId);
-    if (selectedIndex >= 0) state.alertCarouselPage = Math.floor(selectedIndex / ALERT_PAGE_SIZE);
-    state.alertCarouselPage = Math.min(Math.max(state.alertCarouselPage, 0), pageCount - 1);
-    listEl.setAttribute('aria-label', `边巡边检警告列表，共 ${alerts.length} 条，每页 ${ALERT_PAGE_SIZE} 条`);
-    if (viewport) viewport.classList.toggle('is-multipage', pageCount > 1);
-    if (pageCount <= 1) {
-        pager.innerHTML = `<span class="sap-total">共 ${alerts.length} 条</span>`;
-        listEl.scrollTop = 0;
-        return;
+    const pinned = document.getElementById('critical-alerts');
+    const { critical, others, open } = alerts;
+    document.getElementById('side-inspect-summary').textContent = `未闭环 ${open.length} 起  ›`;
+    pinned.classList.toggle('is-group', critical.length > 1);
+    pinned.classList.toggle('is-compact', critical.length > 2);
+    pinned.setAttribute('aria-label', `严重未闭环 ${critical.length} 起`);
+    pinned.innerHTML = critical.slice(0, 3).map(alertRow).join('');
+    pinned.hidden = !critical.length;
+    if (critical.length > 3) {
+        pinned.insertAdjacentHTML('beforeend', `<button type="button" class="detail-link more-critical" data-detail="critical">另有 ${critical.length - 3} 起严重告警，查看全部 ›</button>`);
     }
-    pager.innerHTML = `
-      <span class="sap-hint"><i></i>自动轮播 · 支持上下滑动</span>
+    const pages = [];
+    for (let i = 0; i < others.length; i += ALERT_PAGE_SIZE) {
+        pages.push(`<div class="alert-page">${others.slice(i, i + ALERT_PAGE_SIZE).map(alertRow).join('')}</div>`);
+    }
+    listEl.innerHTML = pages.join('') || `<div class="empty-message">${critical.length ? '暂无其他告警' : '暂无未闭环告警'}</div>`;
+    const pageCount = getAlertPageCount();
+    const selectedIndex = others.findIndex(alert => alert.id === state.currentAlertId);
+    if (selectedIndex >= 0) state.alertCarouselPage = Math.floor(selectedIndex / ALERT_PAGE_SIZE);
+    state.alertCarouselPage = Math.min(state.alertCarouselPage, pageCount - 1);
+    listEl.setAttribute('aria-label', `其他未闭环告警，共 ${others.length} 条，每页 ${ALERT_PAGE_SIZE} 条`);
+    pager.innerHTML = pageCount > 1 ? `
+      <button type="button" class="sap-pause" aria-pressed="${state.alertCarouselPaused}">${state.alertCarouselPaused ? '继续轮播' : '暂停轮播'}</button>
       <span class="sap-controls">
         <button type="button" class="sap-btn" id="side-inspect-prev" aria-label="上一页">▲</button>
-        <span class="sap-dots">${Array.from({ length: pageCount }, (_, index) => `<button type="button" class="sap-dot${index === state.alertCarouselPage ? ' is-active' : ''}" data-alert-page="${index}" aria-label="第 ${index + 1} 页"></button>`).join('')}</span>
-        <span class="sap-count">${state.alertCarouselPage + 1} / ${pageCount}</span>
+        <span class="sap-dots">${pages.map((_, index) => `<button type="button" class="sap-dot" data-alert-page="${index}" aria-label="第 ${index + 1} 页"></button>`).join('')}</span>
+        <span class="sap-count"></span>
         <button type="button" class="sap-btn" id="side-inspect-next" aria-label="下一页">▼</button>
-      </span>`;
-    pager.querySelector('#side-inspect-prev').onclick = () => goAlertPage(state.alertCarouselPage - 1);
-    pager.querySelector('#side-inspect-next').onclick = () => goAlertPage(state.alertCarouselPage + 1);
-    pager.querySelectorAll('[data-alert-page]').forEach((dot) => {
-        dot.onclick = () => goAlertPage(Number(dot.dataset.alertPage));
-    });
-    const items = listEl.querySelectorAll('.side-alert');
-    const first = items[state.alertCarouselPage * ALERT_PAGE_SIZE];
-    if (first) listEl.scrollTop = Math.max(0, first.offsetTop - items[0].offsetTop);
+      </span>` : '';
+    if (pageCount > 1) {
+        pager.querySelector('.sap-pause').onclick = event => {
+            state.alertCarouselPaused = !state.alertCarouselPaused;
+            event.currentTarget.setAttribute('aria-pressed', String(state.alertCarouselPaused));
+            event.currentTarget.textContent = state.alertCarouselPaused ? '继续轮播' : '暂停轮播';
+        };
+        pager.querySelector('#side-inspect-prev').onclick = () => goAlertPage(state.alertCarouselPage - 1);
+        pager.querySelector('#side-inspect-next').onclick = () => goAlertPage(state.alertCarouselPage + 1);
+        pager.querySelectorAll('[data-alert-page]').forEach(dot => {
+            dot.onclick = () => goAlertPage(Number(dot.dataset.alertPage));
+        });
+    }
+    goAlertPage(state.alertCarouselPage, { smooth: false });
 };
 
-const renderDeviceSituation = () => {
-    const el = document.getElementById('device-situation');
-    if (!el) return;
-    const alerts = DATA.alerts || [];
-    const counts = { infrared: 0, gas: 0, device: 0, safeBehavior: 0 };
-    alerts.forEach((alert) => {
-        const category = classifyRiskCategory(alert);
-        counts[category] = (counts[category] || 0) + 1;
-    });
-    const maxCount = Math.max(1, ...Object.values(counts));
-    const order = ['device', 'infrared', 'gas', 'safeBehavior'];
-    const ontology = DATA.businessOntology || { units: [] };
-    const units = ontology.units || [];
+const formatNumber = (value, precision) => Number.isFinite(value)
+    ? value.toLocaleString('en-US', { minimumFractionDigits: precision, maximumFractionDigits: precision }) : '—';
+const formatDelta = item => {
+    const { delta, reason } = compareSamples(item);
+    return reason || `${delta > 0 ? '+' : ''}${formatNumber(delta, item.precision)}`;
+};
 
+const renderDeviceSituation = ({ alerts }) => {
+    const el = document.getElementById('device-situation');
+    const categories = Object.entries(RISK_CATEGORY_LABEL).map(([key, label]) => {
+        const count = alerts.open.filter(alert => classifyRiskCategory(alert) === key).length;
+        return `<button type="button" class="ds-ov-bar" data-overview-cat="${key}" ${count ? '' : 'disabled'}>${label}<b>${count}</b></button>`;
+    });
     el.innerHTML = `
-      <section class="ds-overview" aria-label="报警概览">
-        <div class="ds-ov-head">
-          <span class="ds-sub-title">报警概览</span>
-          <span class="ds-ov-meta">共 <b>${alerts.length}</b> 条 · <span class="ds-danger">严重 ${alerts.filter((a) => a.level === 'danger').length}</span> · <span class="ds-warn">警告 ${alerts.filter((a) => a.level === 'warn').length}</span></span>
-        </div>
-        <div class="ds-ov-bars">
-          ${order.map((key) => `
-            <button type="button" class="ds-ov-bar" data-overview-cat="${key}">
-              <span class="ds-ov-label">${RISK_CATEGORY_LABEL[key] || key}</span>
-              <span class="ds-ov-track"><span class="ds-ov-fill cat-${key}" style="width:${counts[key] ? Math.max(8, Math.round(counts[key] / maxCount * 100)) : 0}%"></span></span>
-              <b class="ds-ov-count">${counts[key] || 0}</b>
-            </button>`).join('')}
-        </div>
+      <section class="ds-overview" aria-label="未闭环报警概览">
+        <div class="ds-ov-bars">${categories.join('')}</div>
       </section>
       <div class="ds-units">
-        ${units.map((unit) => {
-            const objectCount = (unit.objects || []).reduce((sum, item) => sum + item.count, 0);
+        ${DATA.businessOntology.units.map(unit => {
+            const objectCount = unit.objects.reduce((sum, item) => sum + item.count, 0);
+            const times = new Set(unit.comparisons.flatMap(item => [item.remote?.time, item.robot?.time]));
+            const sampledAt = times.size === 1 ? [...times][0] || '—' : '分时采样';
             return `
               <article class="ds-unit">
-                <header class="ds-unit-head">
-                  <span class="ds-unit-name">${unit.name}</span>
-                  <span class="ds-unit-code">${unit.code}</span>
-                  <span class="ds-unit-state"><i></i>${unit.state}</span>
-                  <span class="ds-unit-count">${objectCount} 台设备</span>
-                </header>
-                <div class="ds-objects">${(unit.objects || []).map((item) => `<span class="ds-object">${item.name}<b>${item.count}</b></span>`).join('')}</div>
-                <div class="ds-cmp">
-                  <div class="ds-cmp-head"><span>系统</span><span>指标</span><span>远端</span><span>机器人采集</span><span>偏差</span></div>
-                  <div class="ds-cmp-rows">
-                    ${(unit.comparisons || []).map((item) => `
-                      <div class="ds-cmp-row is-${item.status === '一致' ? 'ok' : 'check'}">
-                        <span class="ds-sys is-${item.system.toLowerCase()}">${item.system}</span>
-                        <span class="ds-metric">${item.metric}</span>
-                        <span class="ds-remote">${item.remote}</span>
-                        <span class="ds-robot">${item.robot}</span>
-                        <span class="ds-delta">${item.delta}</span>
-                      </div>`).join('')}
-                  </div>
-                </div>
+                <header class="ds-unit-head"><strong>${unit.name}</strong><span>${objectCount} 台设备</span><span>${sampledAt === '分时采样' ? sampledAt : '采样 ' + sampledAt}</span><span class="${unit.state === '运行' ? 'is-running' : ''}">${unit.state || '状态待核'}</span></header>
+                <div class="ds-cmp-head"><span>系统</span><span>指标与单位</span><span>远端</span><span>机器人</span><span>偏差</span></div>
+                ${unit.comparisons.map(item => `
+                  <button type="button" class="ds-cmp-row" data-unit="${unit.id}" data-system="${item.system}">
+                    <span class="ds-sys">${item.system}</span>
+                    <span class="ds-metric">${item.metric} <small>${item.remote?.unit || '—'}</small></span>
+                    <span class="ds-remote">${formatNumber(item.remote?.value, item.precision)}</span>
+                    <span class="ds-robot">${formatNumber(item.robot?.value, item.precision)}</span>
+                    <span class="ds-delta">${formatDelta(item)}</span>
+                  </button>`).join('')}
               </article>`;
-        }).join('')}
-      </div>`;
-    el.querySelectorAll('[data-overview-cat]').forEach((btn) => {
-        btn.onclick = () => {
-            const target = alerts.find((alert) => classifyRiskCategory(alert) === btn.dataset.overviewCat);
-            if (target) setFocus('alert', target.id);
-        };
+        }).join('') || '<div class="empty-message">暂无装置数据</div>'}
+      </div>
+      <p class="ds-note">偏差＝机器人采集值 − 远端值，百分数之差用百分点表示。</p>`;
+    el.querySelectorAll('[data-overview-cat]').forEach(btn => {
+        btn.onclick = () => showAlertList(btn.dataset.overviewCat);
     });
-};
-
-const renderHeaderMeta = () => {
-    const weather = document.getElementById('weather-summary');
-    if (weather) weather.textContent = `${WEATHER_SNAPSHOT.condition} ${WEATHER_SNAPSHOT.temp}°C ${WEATHER_SNAPSHOT.wind} 湿度${WEATHER_SNAPSHOT.humidity}%`;
-    const safety = document.getElementById('equipment-health-rate');
-    if (safety) safety.textContent = '128天';
+    el.querySelectorAll('[data-unit]').forEach(btn => {
+        btn.onclick = () => showSampleDetail(btn.dataset.unit, btn.dataset.system);
+    });
 };
 
 const renderCommandCenter = () => {
-    renderHeaderMeta();
-    renderRobotBody();
+    const metrics = getMetrics();
+    renderCommandSummary(metrics);
+    renderRobotBody(metrics);
     renderPatrolDeck();
-    renderGuardTasks();
-    renderEdgeInspection();
-    renderDeviceSituation();
+    renderGuardTasks(metrics);
+    renderEdgeInspection(metrics);
+    renderDeviceSituation(metrics);
 };
 
 const renderAll = () => {
@@ -2845,13 +2739,6 @@ const modalCloseBtn = document.getElementById('evi-modal-close');
 if (modalCloseBtn) {
     modalCloseBtn.onclick = () => {
         document.getElementById('evi-modal').style.display = 'none';
-    };
-}
-
-const alertModalCloseBtn = document.getElementById('alert-modal-close');
-if (alertModalCloseBtn) {
-    alertModalCloseBtn.onclick = () => {
-        document.getElementById('alert-modal').style.display = 'none';
     };
 }
 
@@ -2972,6 +2859,7 @@ const initOrbitControls = () => {
         updateOrbitUi();
     });
     window.addEventListener('keydown', (event) => {
+        if (event.defaultPrevented || detailOverlay.style.display === 'flex') return;
         const tag = document.activeElement?.tagName;
         if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
         if (event.key === 'ArrowLeft') { map.rotateBy(-rotateStep); updateOrbitUi(); }
@@ -3011,10 +2899,9 @@ function revealFeature(item) {
     const key = { point: 'points', ap: 'aps', work: 'work', route: 'route', robot: 'robots', dock: 'docks', alert: 'alerts' }[item.kind];
     if (item.area) ui.pointAreas[item.area] = true;
     if (item.kind === 'work' && ui.workStatus !== item.state) ui.workStatus = 'all';
-    if (!visibleFeatures([item], ui).length) {
-        ui[key] = true;
-        if (!getLayers(ui)[key]) ui.mode = 'all';
-    }
+    // A visible guard zone alone does not reveal the ticket's pin.
+    ui[key] = true;
+    if (!getLayers(ui)[key]) ui.mode = 'all';
     syncMapToolbarState();
 }
 
@@ -3100,6 +2987,11 @@ document.addEventListener('click', event => {
 });
 document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
+    if (document.getElementById('evi-modal').style.display === 'flex') {
+        document.getElementById('evi-modal').style.display = 'none';
+        return;
+    }
+    if (detailOverlay.style.display === 'flex') return closeDetail();
     openPopover();
     closeMapPopup();
 });
