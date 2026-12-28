@@ -21,6 +21,7 @@ const state = {
     viewMode: 'global',
     selectedRobotIds: ['R-07', 'R-12', 'R-02', 'R-11', 'R-05'],
     currentAlertId: null,
+    alertView: null,
     currentDockId: null,
     currentEvidenceMode: 'normal',
     pointAlertDecision: {},
@@ -905,27 +906,26 @@ const DATA = {
         { id: 'A-01', time: '10:32', level: 'danger', state: '未确认', category: 'device', taskId: 'T-01',
             device: '2 号冷凝机组', loc: 'E 区 3 号点', defect: '冷凝机组轴承异响', coords: INSPECTION_POINT_COORDS['IP-E3'],
             owner: '设备值班组', next: '现场核实轴承异响', eviResult: '声谱出现 800 Hz 峰值', lastTime: '昨日 15:00', lastResult: '未见异响',
-            bgImg: makeMockImg('Alert A-01', '#3a1212', '#5d1d1d') },
+            bgImg: 'safety-dashboard/assets/inspection-plant.png' },
         { id: 'A-02', time: '09:15', level: 'warn', state: '已发单处置', category: 'infrared', taskId: 'T-02',
             device: 'B 区换热阀', loc: '主管廊前端', defect: '法兰面温度升至 85 ℃', coords: INSPECTION_POINT_COORDS['IP-B3'],
             owner: '检修班', next: '复测并回传结果', eviResult: '法兰面温度比上次升高 7 ℃', lastTime: '本周一', lastResult: '78 ℃',
-            bgImg: makeMockImg('Alert A-02', '#3a2a14', '#594321') },
+            bgImg: 'safety-dashboard/assets/inspection-pipe.png', thermalImg: 'safety-dashboard/assets/inspection-thermal.png' },
         { id: 'A-03', time: '10:25', level: 'warn', state: '待复核', category: 'capture', taskId: 'T-03',
             device: 'B 区冷媒管线', loc: '管廊压力表', defect: '压力表读数失败', coords: rail[2],
-            owner: '巡检班', next: '重新对焦并补检', eviResult: '镜头失焦，无法读数，压力变化未知', lastTime: '两天前', lastResult: '可读',
-            bgImg: makeMockImg('Alert A-03', '#172033', '#334f7c') },
+            owner: '巡检班', next: '重新对焦并补检', eviResult: '镜头失焦，无法读数，压力变化未知', lastTime: '两天前', lastResult: '可读' },
         { id: 'A-04', time: '10:15', level: 'warn', state: '待复核', category: 'infrared', taskId: 'T-01',
             device: 'E 区配电柜', loc: '2 号柜', defect: 'A 相接头温度升至 76 ℃', coords: north[1],
             owner: '电气班', next: '复测接头温度', eviResult: '红外测温比上次升高 8 ℃', lastTime: '昨日 09:10', lastResult: '68 ℃',
-            bgImg: makeMockImg('Alert A-04', '#3a2414', '#5b3c1f') },
+            bgImg: 'safety-dashboard/assets/inspection-plant.png', thermalImg: 'safety-dashboard/assets/inspection-thermal.png' },
         { id: 'A-05', time: '08:32', level: 'warn', state: '未确认', category: 'gas', taskId: 'T-03',
             device: 'B 区管廊', loc: '1 号法兰', defect: '甲烷浓度 18% LEL', coords: planCoord(1595, 378, RACK_HEIGHT),
             owner: '安全值班组', next: '核对气体监测记录', eviResult: '甲烷检测记录为 18% LEL', lastTime: '昨日 08:20', lastResult: '0% LEL',
-            bgImg: makeMockImg('Alert A-05', '#162c26', '#285448') },
+            bgImg: 'safety-dashboard/assets/inspection-pipe.png' },
         { id: 'A-06', time: '09:03', level: 'warn', state: '待复核', category: 'safeBehavior', taskId: 'T-02',
             device: 'B 区主门', loc: '2 号门禁', defect: '未识别到安全帽', coords: INSPECTION_POINT_COORDS['IP-B1'],
             owner: '安保班', next: '核对入场影像', eviResult: '画面中未识别到安全帽', lastTime: '昨日 08:00', lastResult: '佩戴正常',
-            bgImg: makeMockImg('Alert A-06', '#1c2233', '#333e5e') }
+            bgImg: 'safety-dashboard/assets/inspection-road.png' }
     ],
     docks: [
         { id: 'D-01', name: 'A区-主干道充电站', status: 'charging', bot: 'R-11', lastRobot: 'R-07', voltage: '398V', totalCharges: 18, fullNotLeave: 1, queueCount: 2, facadeImg: makeMockImg('A区主干道充电站门面', '#112437', '#294c73'), coords: stationA },
@@ -2093,7 +2093,8 @@ const closeDetail = () => {
     previousFocus = null;
 };
 
-const showDetail = (title, description, content) => {
+const showDetail = (title, description, content, kind = 'metric') => {
+    detailOverlay.dataset.kind = kind;
     if (detailOverlay.style.display !== 'flex') previousFocus = document.activeElement;
     document.getElementById('detail-title').textContent = title;
     detailBody.innerHTML = `<p class="detail-description">${description}</p>${content || '<div class="empty-message">暂无记录</div>'}`;
@@ -2111,25 +2112,90 @@ const detailRow = (label, meta, stateLabel, target) => `
 const detailFields = fields => `<dl class="detail-fields">${fields.map(([name, value]) =>
     `<div><dt>${name}</dt><dd>${value || '暂无记录'}</dd></div>`).join('')}</dl>`;
 
+const renderAlertPreview = views => {
+    const frame = detailBody.querySelector('.alert-frame');
+    const caption = detailBody.querySelector('.alert-preview figcaption');
+    const selectView = view => {
+        state.alertView = view.mode;
+        caption.querySelectorAll('button').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.alertView === state.alertView));
+        });
+        const loading = document.createTextNode('影像加载中…');
+        const image = new Image();
+        image.onload = () => loading.remove();
+        image.alt = `${state.currentAlertId} · ${view.label}演示影像`;
+        image.dataset.mode = view.mode;
+        image.onerror = () => {
+            if (image.parentNode !== frame) return;
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.textContent = '重新加载';
+            retry.onclick = () => selectView(view);
+            frame.replaceChildren('演示影像加载失败', retry);
+        };
+        frame.replaceChildren(loading, image);
+        image.src = view.src;
+    };
+    if (views.length > 1) {
+        const controls = document.createElement('div');
+        controls.setAttribute('role', 'group');
+        controls.setAttribute('aria-label', '影像类型');
+        views.forEach(view => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.alertView = view.mode;
+            button.textContent = view.label;
+            button.onclick = () => selectView(view);
+            controls.append(button);
+        });
+        caption.append(controls);
+    } else {
+        caption.append(views[0].label);
+    }
+    selectView(views[0]);
+};
+
 const showAlertModal = alert => {
     const task = DATA.tasks[alert.taskId];
     const check = getMetrics().quality.due.find(check => check.target === alert.id);
-    const evidence = check?.latest?.evidence;
-    const evidenceState = evidence ? `已留存 · ${evidence}（演示）`
+    const evidenceState = check?.outcome === 'valid' ? `已留存 · ${check.latest.evidence}（演示）`
         : check?.outcome === 'blocked' ? '无有效读数，待补检' : '证据待核验';
-    showDetail(alert.defect, `${ALARM_LEVEL_LABEL[alert.level]} · ${alert.state}　${alert.id}　${DATA.snapshot.date} ${alert.time}`,
-        detailFields([
-            ['设备与位置', `${alert.device} · ${alert.loc}`],
-            ['巡检任务', task ? `${task.bot} · ${task.taskName}` : '未关联'],
-            ['责任班组', alert.owner || '待分派'], ['下一步', alert.next],
-            ['本次记录', alert.eviResult], ['上次记录', `${alert.lastTime} · ${alert.lastResult}`],
-            ['证据状态', evidenceState],
-            ['检查项', check?.name]
-        ]) + `<div class="detail-actions">
-          ${evidence && alert.bgImg ? `<button type="button" data-evidence="${alert.id}">查看演示影像</button>` : ''}
+    const views = check?.outcome === 'valid' ? [
+        { mode: 'thermal', label: '热成像', src: alert.thermalImg },
+        { mode: 'optical', label: '可见光', src: alert.bgImg }
+    ].filter(view => view.src) : [];
+    const reason = check?.outcome === 'blocked' ? check.latest.reason || '采集失败，待补检'
+        : check?.outcome === 'valid' ? '本次记录未附影像' : '证据待核验';
+    const preview = views.length ? `
+        <figure class="alert-preview">
+          <div class="alert-frame" aria-live="polite"></div>
+          <figcaption><span>演示影像 · 仅作示意</span></figcaption>
+        </figure>` : `<p class="alert-missing">暂无有效影像　·　${reason}</p>`;
+    const status = `<strong class="alert-severity ${alert.level}">${ALARM_LEVEL_LABEL[alert.level] || '待核'}</strong>
+        <span>${alert.state}</span><span>${alert.id}</span><time>${DATA.snapshot.date} ${alert.time}</time>`;
+    showDetail(alert.defect, status, `
+        <div class="alert-detail">
+          ${preview}
+          <div class="alert-record">
+            ${detailFields([
+                ['设备与位置', `${alert.device} · ${alert.loc}`],
+                ['巡检任务', task ? `${task.bot} · ${task.taskName}` : '未关联'],
+                ['检查项', check?.name],
+                ['本次记录', alert.eviResult],
+                ['上次记录', `${alert.lastTime} · ${alert.lastResult}`],
+                ['证据状态', evidenceState]
+            ])}
+            <div class="alert-assignment">${detailFields([
+                ['责任班组', alert.owner || '待分派'], ['下一步', alert.next]
+            ])}</div>
+          </div>
+        </div>
+        <div class="detail-actions">
           <button type="button" data-location-only>查看告警位置</button>
           ${task ? `<button type="button" data-locate="${alert.taskId}">查看巡检路线</button>` : ''}
-        </div>`);
+        </div>`, views.length ? 'alert' : 'alert-empty');
+    state.alertView = null;
+    if (views.length) renderAlertPreview(views);
 };
 
 const showAlertList = category => {
@@ -2195,10 +2261,6 @@ document.getElementById('app').addEventListener('click', event => {
 detailBody.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
-    if (button.dataset.evidence) {
-        const alert = DATA.alerts.find(item => item.id === button.dataset.evidence);
-        openEvidenceModal({ image: alert.bgImg, title: `${alert.id} · 演示影像`, device: alert.device, meta: alert.eviResult });
-    }
     if (button.hasAttribute('data-location-only')) closeDetail();
     if (button.dataset.locate) {
         closeDetail();
