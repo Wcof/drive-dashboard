@@ -369,6 +369,34 @@ button.pd-row:hover { background: rgba(201,173,120,.1); }
 .detail-actions button { border-radius: 6px; border: 1px solid var(--border-focus); padding: 10px 18px; font-size: 17px; color: var(--accent-titan); }
 .detail-actions button:hover { background: rgba(213,178,128,.1); }
 
+/* 单条告警将影像与处置信息并排，其他指标仍用原来的窄弹窗。 */
+.detail-overlay[data-kind="alert"] .detail-card { width: 1230px; }
+.detail-overlay[data-kind^="alert"] .detail-description { display: flex; align-items: center; gap: 18px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.alert-severity { padding: 0 12px; border-radius: 4px; color: var(--command-amber); background: rgba(255,195,101,.12); }
+.alert-severity.danger { color: var(--command-red); background: rgba(255,121,123,.16); }
+.detail-overlay[data-kind="alert"] .alert-detail { display: grid; grid-template-columns: 610px minmax(0,1fr); gap: 28px; }
+.alert-missing { padding: 14px 16px; margin-bottom: 12px; border-radius: 6px; background: rgba(255,195,101,.09); color: var(--command-amber); font-size: 18px; }
+.alert-preview { display: flex; flex-direction: column; overflow: hidden; border-radius: 8px; background: #152536; }
+.alert-frame { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 360px; gap: 16px; position: relative; overflow: hidden; background: #08121e; color: var(--text-sub); font-size: 21px; }
+.alert-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* 旧样图右侧有独立温标，预览只取设备区域，避免与本次测温混淆。 */
+.alert-frame img[data-mode="thermal"] { width: 115%; object-position: left 33%; }
+.alert-preview figcaption { display: flex; align-items: center; justify-content: space-between; min-height: 56px; padding: 8px 16px; font-size: 17px; color: var(--text-sub); }
+.alert-preview button { border-radius: 5px; padding: 7px 16px; font-size: 17px; }
+.alert-preview button:hover { background: rgba(124,171,199,.12); }
+.alert-preview button[aria-pressed="true"], .alert-frame button { color: var(--accent-titan); background: rgba(213,178,128,.14); }
+.alert-record { display: flex; flex-direction: column; gap: 16px; }
+.alert-record .detail-fields { grid-template-columns: 1fr; gap: 0; }
+.alert-record > .detail-fields { flex: 1; }
+.alert-record .detail-fields div { display: grid; grid-template-columns: 116px 1fr; align-items: center; padding: 10px 0; border-radius: 0; background: none; }
+.alert-record > .detail-fields div + div { border-top: 1px solid var(--border-subtle); }
+.alert-record dt { font-size: 17px; }
+.alert-record dd { margin: 0; font-size: 20px; line-height: 1.45; overflow-wrap: anywhere; }
+.alert-assignment { padding: 9px 16px; border-radius: 7px; background: rgba(213,178,128,.08); }
+.alert-assignment .detail-fields div { grid-template-columns: 100px 1fr; padding: 5px 0; }
+.alert-assignment dt { color: var(--accent-titan); }
+.alert-assignment dd { font-size: 21px; }
+
 .map-popup.fleet-popup { width: 326px; }
 .fleet-popup .popup-stat-label, .fleet-popup .popup-metrics-title, .fleet-popup .ptz-header { font-size: 14px; }
 .fleet-popup .popup-stat-value { font: 500 15px var(--font-text); }

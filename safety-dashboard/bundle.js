@@ -16273,6 +16273,7 @@ void main() {
     viewMode: "global",
     selectedRobotIds: ["R-07", "R-12", "R-02", "R-11", "R-05"],
     currentAlertId: null,
+    alertView: null,
     currentDockId: null,
     currentEvidenceMode: "normal",
     pointAlertDecision: {},
@@ -17205,7 +17206,7 @@ void main() {
         eviResult: "\u58F0\u8C31\u51FA\u73B0 800 Hz \u5CF0\u503C",
         lastTime: "\u6628\u65E5 15:00",
         lastResult: "\u672A\u89C1\u5F02\u54CD",
-        bgImg: makeMockImg("Alert A-01", "#3a1212", "#5d1d1d")
+        bgImg: "safety-dashboard/assets/inspection-plant.png"
       },
       {
         id: "A-02",
@@ -17223,7 +17224,8 @@ void main() {
         eviResult: "\u6CD5\u5170\u9762\u6E29\u5EA6\u6BD4\u4E0A\u6B21\u5347\u9AD8 7 \u2103",
         lastTime: "\u672C\u5468\u4E00",
         lastResult: "78 \u2103",
-        bgImg: makeMockImg("Alert A-02", "#3a2a14", "#594321")
+        bgImg: "safety-dashboard/assets/inspection-pipe.png",
+        thermalImg: "safety-dashboard/assets/inspection-thermal.png"
       },
       {
         id: "A-03",
@@ -17240,8 +17242,7 @@ void main() {
         next: "\u91CD\u65B0\u5BF9\u7126\u5E76\u8865\u68C0",
         eviResult: "\u955C\u5934\u5931\u7126\uFF0C\u65E0\u6CD5\u8BFB\u6570\uFF0C\u538B\u529B\u53D8\u5316\u672A\u77E5",
         lastTime: "\u4E24\u5929\u524D",
-        lastResult: "\u53EF\u8BFB",
-        bgImg: makeMockImg("Alert A-03", "#172033", "#334f7c")
+        lastResult: "\u53EF\u8BFB"
       },
       {
         id: "A-04",
@@ -17259,7 +17260,8 @@ void main() {
         eviResult: "\u7EA2\u5916\u6D4B\u6E29\u6BD4\u4E0A\u6B21\u5347\u9AD8 8 \u2103",
         lastTime: "\u6628\u65E5 09:10",
         lastResult: "68 \u2103",
-        bgImg: makeMockImg("Alert A-04", "#3a2414", "#5b3c1f")
+        bgImg: "safety-dashboard/assets/inspection-plant.png",
+        thermalImg: "safety-dashboard/assets/inspection-thermal.png"
       },
       {
         id: "A-05",
@@ -17277,7 +17279,7 @@ void main() {
         eviResult: "\u7532\u70F7\u68C0\u6D4B\u8BB0\u5F55\u4E3A 18% LEL",
         lastTime: "\u6628\u65E5 08:20",
         lastResult: "0% LEL",
-        bgImg: makeMockImg("Alert A-05", "#162c26", "#285448")
+        bgImg: "safety-dashboard/assets/inspection-pipe.png"
       },
       {
         id: "A-06",
@@ -17295,7 +17297,7 @@ void main() {
         eviResult: "\u753B\u9762\u4E2D\u672A\u8BC6\u522B\u5230\u5B89\u5168\u5E3D",
         lastTime: "\u6628\u65E5 08:00",
         lastResult: "\u4F69\u6234\u6B63\u5E38",
-        bgImg: makeMockImg("Alert A-06", "#1c2233", "#333e5e")
+        bgImg: "safety-dashboard/assets/inspection-road.png"
       }
     ],
     docks: [
@@ -18195,7 +18197,8 @@ void main() {
     if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     previousFocus = null;
   };
-  var showDetail = (title, description, content) => {
+  var showDetail = (title, description, content, kind = "metric") => {
+    detailOverlay.dataset.kind = kind;
     if (detailOverlay.style.display !== "flex") previousFocus = document.activeElement;
     document.getElementById("detail-title").textContent = title;
     detailBody.innerHTML = `<p class="detail-description">${description}</p>${content || '<div class="empty-message">\u6682\u65E0\u8BB0\u5F55</div>'}`;
@@ -18210,29 +18213,88 @@ void main() {
       <span><strong>${label}</strong><span>${meta}</span></span><b>${stateLabel} ${target ? "\u203A" : ""}</b>
     </button>`;
   var detailFields = (fields) => `<dl class="detail-fields">${fields.map(([name, value]) => `<div><dt>${name}</dt><dd>${value || "\u6682\u65E0\u8BB0\u5F55"}</dd></div>`).join("")}</dl>`;
+  var renderAlertPreview = (views) => {
+    const frame = detailBody.querySelector(".alert-frame");
+    const caption = detailBody.querySelector(".alert-preview figcaption");
+    const selectView = (view) => {
+      state.alertView = view.mode;
+      caption.querySelectorAll("button").forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset.alertView === state.alertView));
+      });
+      const loading = document.createTextNode("\u5F71\u50CF\u52A0\u8F7D\u4E2D\u2026");
+      const image = new Image();
+      image.onload = () => loading.remove();
+      image.alt = `${state.currentAlertId} \xB7 ${view.label}\u6F14\u793A\u5F71\u50CF`;
+      image.dataset.mode = view.mode;
+      image.onerror = () => {
+        if (image.parentNode !== frame) return;
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "\u91CD\u65B0\u52A0\u8F7D";
+        retry.onclick = () => selectView(view);
+        frame.replaceChildren("\u6F14\u793A\u5F71\u50CF\u52A0\u8F7D\u5931\u8D25", retry);
+      };
+      frame.replaceChildren(loading, image);
+      image.src = view.src;
+    };
+    if (views.length > 1) {
+      const controls = document.createElement("div");
+      controls.setAttribute("role", "group");
+      controls.setAttribute("aria-label", "\u5F71\u50CF\u7C7B\u578B");
+      views.forEach((view) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.alertView = view.mode;
+        button.textContent = view.label;
+        button.onclick = () => selectView(view);
+        controls.append(button);
+      });
+      caption.append(controls);
+    } else {
+      caption.append(views[0].label);
+    }
+    selectView(views[0]);
+  };
   var showAlertModal = (alert) => {
     const task = DATA.tasks[alert.taskId];
     const check = getMetrics().quality.due.find((check2) => check2.target === alert.id);
-    const evidence = check?.latest?.evidence;
-    const evidenceState = evidence ? `\u5DF2\u7559\u5B58 \xB7 ${evidence}\uFF08\u6F14\u793A\uFF09` : check?.outcome === "blocked" ? "\u65E0\u6709\u6548\u8BFB\u6570\uFF0C\u5F85\u8865\u68C0" : "\u8BC1\u636E\u5F85\u6838\u9A8C";
-    showDetail(
-      alert.defect,
-      `${ALARM_LEVEL_LABEL[alert.level]} \xB7 ${alert.state}\u3000${alert.id}\u3000${DATA.snapshot.date} ${alert.time}`,
-      detailFields([
-        ["\u8BBE\u5907\u4E0E\u4F4D\u7F6E", `${alert.device} \xB7 ${alert.loc}`],
-        ["\u5DE1\u68C0\u4EFB\u52A1", task ? `${task.bot} \xB7 ${task.taskName}` : "\u672A\u5173\u8054"],
-        ["\u8D23\u4EFB\u73ED\u7EC4", alert.owner || "\u5F85\u5206\u6D3E"],
-        ["\u4E0B\u4E00\u6B65", alert.next],
-        ["\u672C\u6B21\u8BB0\u5F55", alert.eviResult],
-        ["\u4E0A\u6B21\u8BB0\u5F55", `${alert.lastTime} \xB7 ${alert.lastResult}`],
-        ["\u8BC1\u636E\u72B6\u6001", evidenceState],
-        ["\u68C0\u67E5\u9879", check?.name]
-      ]) + `<div class="detail-actions">
-          ${evidence && alert.bgImg ? `<button type="button" data-evidence="${alert.id}">\u67E5\u770B\u6F14\u793A\u5F71\u50CF</button>` : ""}
+    const evidenceState = check?.outcome === "valid" ? `\u5DF2\u7559\u5B58 \xB7 ${check.latest.evidence}\uFF08\u6F14\u793A\uFF09` : check?.outcome === "blocked" ? "\u65E0\u6709\u6548\u8BFB\u6570\uFF0C\u5F85\u8865\u68C0" : "\u8BC1\u636E\u5F85\u6838\u9A8C";
+    const views = check?.outcome === "valid" ? [
+      { mode: "thermal", label: "\u70ED\u6210\u50CF", src: alert.thermalImg },
+      { mode: "optical", label: "\u53EF\u89C1\u5149", src: alert.bgImg }
+    ].filter((view) => view.src) : [];
+    const reason = check?.outcome === "blocked" ? check.latest.reason || "\u91C7\u96C6\u5931\u8D25\uFF0C\u5F85\u8865\u68C0" : check?.outcome === "valid" ? "\u672C\u6B21\u8BB0\u5F55\u672A\u9644\u5F71\u50CF" : "\u8BC1\u636E\u5F85\u6838\u9A8C";
+    const preview = views.length ? `
+        <figure class="alert-preview">
+          <div class="alert-frame" aria-live="polite"></div>
+          <figcaption><span>\u6F14\u793A\u5F71\u50CF \xB7 \u4EC5\u4F5C\u793A\u610F</span></figcaption>
+        </figure>` : `<p class="alert-missing">\u6682\u65E0\u6709\u6548\u5F71\u50CF\u3000\xB7\u3000${reason}</p>`;
+    const status = `<strong class="alert-severity ${alert.level}">${ALARM_LEVEL_LABEL[alert.level] || "\u5F85\u6838"}</strong>
+        <span>${alert.state}</span><span>${alert.id}</span><time>${DATA.snapshot.date} ${alert.time}</time>`;
+    showDetail(alert.defect, status, `
+        <div class="alert-detail">
+          ${preview}
+          <div class="alert-record">
+            ${detailFields([
+      ["\u8BBE\u5907\u4E0E\u4F4D\u7F6E", `${alert.device} \xB7 ${alert.loc}`],
+      ["\u5DE1\u68C0\u4EFB\u52A1", task ? `${task.bot} \xB7 ${task.taskName}` : "\u672A\u5173\u8054"],
+      ["\u68C0\u67E5\u9879", check?.name],
+      ["\u672C\u6B21\u8BB0\u5F55", alert.eviResult],
+      ["\u4E0A\u6B21\u8BB0\u5F55", `${alert.lastTime} \xB7 ${alert.lastResult}`],
+      ["\u8BC1\u636E\u72B6\u6001", evidenceState]
+    ])}
+            <div class="alert-assignment">${detailFields([
+      ["\u8D23\u4EFB\u73ED\u7EC4", alert.owner || "\u5F85\u5206\u6D3E"],
+      ["\u4E0B\u4E00\u6B65", alert.next]
+    ])}</div>
+          </div>
+        </div>
+        <div class="detail-actions">
           <button type="button" data-location-only>\u67E5\u770B\u544A\u8B66\u4F4D\u7F6E</button>
           ${task ? `<button type="button" data-locate="${alert.taskId}">\u67E5\u770B\u5DE1\u68C0\u8DEF\u7EBF</button>` : ""}
-        </div>`
-    );
+        </div>`, views.length ? "alert" : "alert-empty");
+    state.alertView = null;
+    if (views.length) renderAlertPreview(views);
   };
   var showAlertList = (category) => {
     const { open, critical } = getMetrics().alerts;
@@ -18323,10 +18385,6 @@ void main() {
   detailBody.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
-    if (button.dataset.evidence) {
-      const alert = DATA.alerts.find((item) => item.id === button.dataset.evidence);
-      openEvidenceModal({ image: alert.bgImg, title: `${alert.id} \xB7 \u6F14\u793A\u5F71\u50CF`, device: alert.device, meta: alert.eviResult });
-    }
     if (button.hasAttribute("data-location-only")) closeDetail();
     if (button.dataset.locate) {
       closeDetail();

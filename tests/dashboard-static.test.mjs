@@ -62,6 +62,33 @@ test("command KPIs distinguish safety signals, evidence, snapshots and dispatch 
   assert.ok(app.includes("isOpenAlert(alert)"));
 });
 
+test("alert details show demo imagery beside the record without a second modal", () => {
+  const detail = app.slice(app.indexOf("const renderAlertPreview"), app.indexOf("const showAlertList"));
+  assert.doesNotMatch(app, /data-evidence|dataset\.evidence|查看演示影像/);
+  assert.doesNotMatch(detail, /openEvidenceModal/);
+  for (const text of ["alert-preview", "alert-record", "演示影像", "本次记录", "上次记录", "责任班组", "下一步", "查看告警位置", "查看巡检路线"]) {
+    assert.ok(detail.includes(text), text);
+  }
+  assert.match(detail, /selectView\(views\[0\]\)/);
+  assert.match(detail, /image\.src = view\.src/);
+  assert.match(detail, /aria-pressed/);
+  assert.match(commandCss, /\[data-kind="alert"\] \.alert-detail\s*\{[^}]*grid-template-columns/);
+  assert.match(html, /id="evi-modal"/, "inspection points retain their independent photo viewer");
+});
+
+test("alert previews use local assets and handle missing evidence and image failures", () => {
+  const alertData = app.slice(app.indexOf("    alerts: ["), app.indexOf("    docks: ["));
+  const images = new Set(Array.from(alertData.matchAll(/(?:bgImg|thermalImg): '([^']+)'/g), match => match[1]));
+  assert.ok(images.size > 0);
+  for (const file of images) {
+    assert.match(file, /^safety-dashboard\/assets\//);
+    assert.ok(existsSync(new URL(`../${file}`, import.meta.url)), file);
+  }
+  assert.match(app, /const views = check\?\.outcome === 'valid'/);
+  assert.match(app, /暂无有效影像/);
+  assert.match(app, /image\.onerror[\s\S]*?重新加载/);
+});
+
 test("dashboard data drives 四轮/挂轨 patrol schedules and guard schedule windows", () => {
   assert.match(app, /patrolSchedules:\s*\[/);
   assert.match(app, /type:\s*'挂轨'/);
