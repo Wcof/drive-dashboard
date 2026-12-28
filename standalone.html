@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>智能巡检机器人指挥中心 - 华御智工</title>
+  <link href="safety-dashboard/styles.css" rel="stylesheet">
+  <link href="safety-dashboard/site-map.css" rel="stylesheet">
+  <link href="safety-dashboard/command.css" rel="stylesheet">
+</head>
+<body>
+<div id="screen">
+  <div id="app" class="theme-titan command-center">
+
+    <header class="cmd-header">
+      <div class="cmd-brand">
+        <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><path fill="currentColor" d="M18 1 34 10 27 14 18 9 9 14v9l9 5 8-5v-3h-9v-6h16v13L18 35 2 26V10Z"/></svg>
+        <h1>华御智工</h1>
+        <span class="demo-label">演示数据</span>
+        <span class="snapshot-label" id="snapshot-time"></span>
+      </div>
+      <div class="cmd-title"><h2>智能巡检机器人指挥中心</h2></div>
+      <div class="cmd-meta">
+        <span>系统时间</span><span id="clock-date"></span><strong id="clock">--:--:--</strong>
+      </div>
+    </header>
+
+    <section class="command-summary" id="command-summary" aria-label="指挥室重点指标"></section>
+
+    <main class="cmd-main">
+      <aside class="cmd-col cmd-left">
+        <section class="cmd-panel cmd-robot" aria-labelledby="robot-body-title">
+          <header class="cmd-panel-head">
+            <div class="cmd-panel-title"><span class="sec-idx">01</span><h3 id="robot-body-title">机器人</h3></div>
+            <span class="cmd-panel-sub" id="fleet-total"></span>
+          </header>
+          <div id="robot-body-kpis" class="rb-kpis"></div>
+          <div class="rb-table">
+            <div class="rb-row rb-thead"><span>机器人</span><span>状态</span><span>电量</span><span>累计里程</span></div>
+            <div id="robot-body-list"></div>
+          </div>
+          <div id="robot-vars" class="rb-vars"></div>
+          <div id="robot-payload" class="rb-payload"></div>
+        </section>
+
+        <section class="cmd-panel cmd-guard" aria-labelledby="guard-title">
+          <header class="cmd-panel-head">
+            <div class="cmd-panel-title"><span class="sec-idx">03</span><h3 id="guard-title">作业看护</h3></div>
+            <span class="cmd-panel-sub" id="guard-permits"></span>
+          </header>
+          <div id="guard-summary" class="guard-summary"></div>
+          <div id="guard-active"></div>
+          <div id="guard-calendar" class="guard-calendar"></div>
+        </section>
+      </aside>
+
+      <section class="cmd-center" aria-label="场站地图与巡检任务">
+        <div class="map-caption">
+          <span class="mc-title" id="top-context">全局场站</span>
+        </div>
+
+        <div class="map-toolbar" id="map-toolbar">
+          <div class="view-switch" role="group" aria-label="业务视图">
+            <button data-map-mode="all" aria-pressed="true">全局态势</button>
+            <button data-map-mode="patrol" aria-pressed="false">巡检路线</button>
+            <button data-map-mode="work" aria-pressed="false">作业看护</button>
+          </div>
+          <button class="toolbar-btn" id="btn-map-search" aria-expanded="false" aria-controls="map-search-popover" aria-label="查询">
+            <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>查询</span>
+          </button>
+          <button class="toolbar-btn" id="btn-display-control" aria-expanded="false" aria-controls="display-control-popover" aria-label="显示控制">
+            <svg viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg><span>图层</span>
+          </button>
+          <div class="toolbar-popover" id="display-control-popover">
+            <div class="popover-title">显示控制<button id="layers-default">恢复默认</button></div>
+            <div class="layer-options">
+              <label><input type="checkbox" data-map-toggle-check="route">巡检路线</label>
+              <label><input type="checkbox" data-map-toggle-check="points">巡检点</label>
+              <label><input type="checkbox" data-map-toggle-check="work">作业看护点</label>
+              <label><input type="checkbox" data-map-toggle-check="zones">看护区域</label>
+              <label><input type="checkbox" data-map-toggle-check="robots">机器人</label>
+              <label><input type="checkbox" data-map-toggle-check="docks">充电房</label>
+              <label><input type="checkbox" data-map-toggle-check="alerts">告警</label>
+              <label><input type="checkbox" data-map-toggle-check="aps">AP 设备</label>
+              <label><input type="checkbox" data-map-toggle-check="labels">名称显示</label>
+            </div>
+            <label class="work-filter">看护状态<select id="work-status">
+              <option value="all">全部状态</option><option value="guarding">看护中</option>
+              <option value="pending">待执行</option><option value="completed">已完成</option>
+              <option value="paused">已挂起</option><option value="terminated">已终止</option>
+            </select></label>
+            <fieldset class="map-sub-options"><legend>巡检点与 AP 区域</legend>
+              <label><input type="checkbox" data-map-point-area="A">A 区</label>
+              <label><input type="checkbox" data-map-point-area="B">B 区</label>
+              <label><input type="checkbox" data-map-point-area="C">C 区</label>
+              <label><input type="checkbox" data-map-point-area="E">E 区</label>
+            </fieldset>
+          </div>
+          <form class="toolbar-popover" id="map-search-popover" role="search">
+            <div class="search-row">
+              <select id="map-search-type" aria-label="对象类型">
+                <option value="all">全部</option><option value="robot">机器人</option>
+                <option value="point">巡检点</option><option value="route">巡检路线</option>
+                <option value="work">作业看护</option><option value="dock">充电房</option>
+                <option value="ap">AP 设备</option><option value="alert">告警</option>
+              </select>
+              <input id="map-search-input" placeholder="名称、编号或作业票号" aria-label="地图关键词" maxlength="80">
+              <button class="toolbar-btn" id="btn-map-search-submit">定位</button>
+            </div>
+            <output id="search-feedback" role="status"></output>
+          </form>
+        </div>
+
+        <div class="map-container" id="map" aria-label="场站地图">
+          <canvas id="site-scene" aria-hidden="true"></canvas>
+          <img id="site-image" alt="场站平面图" hidden draggable="false">
+          <svg id="business-layers" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <defs>
+              <pattern id="zone-fill" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+                <path d="M0 0 V7" stroke="#ffe3a2" stroke-width="2.4" opacity="0.48"/>
+              </pattern>
+            </defs>
+            <g id="map-regions"></g><g id="patrol-paths"></g><g id="map-leaders"></g>
+          </svg>
+          <div id="site-pins"></div>
+          <div id="building-labels" aria-hidden="true"></div>
+        </div>
+
+        <div class="map-compass" aria-hidden="true">N<i></i></div>
+        <div id="map-notice" role="status"></div>
+
+        <div class="map-tools">
+          <button id="zoom-in" aria-label="放大地图" title="放大地图">＋</button>
+          <button id="zoom-out" aria-label="缩小地图" title="缩小地图">−</button>
+          <button id="btn-plane" aria-label="切换俯视平面图" title="切换俯视平面图">2D</button>
+          <button id="btn-reset-view" title="视角重置" aria-label="视角重置"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg></button>
+        </div>
+
+        <div class="orbit-panel" aria-label="地图方向控制">
+          <div class="orbit-main">
+            <button id="btn-orbit-left" type="button" aria-label="向左旋转地图" title="向左旋转地图">⟲</button>
+            <div class="orbit-readout"><span>方向</span><b id="orbit-readout">0°</b></div>
+            <button id="btn-orbit-right" type="button" aria-label="向右旋转地图" title="向右旋转地图">⟳</button>
+          </div>
+          <div class="orbit-sub">
+            <button id="btn-orbit-auto" type="button" aria-pressed="false">自动旋转</button>
+            <span class="orbit-tilt">俯仰
+              <button id="btn-orbit-up" type="button" aria-label="抬高视角">▲</button>
+              <b id="tilt-readout">48°</b>
+              <button id="btn-orbit-down" type="button" aria-label="降低视角">▼</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="patrol-deck">
+          <div class="pd-head">
+            <div class="pd-title"><span class="sec-idx">02</span><h3>巡检任务</h3><span class="pd-tag">四轮 / 挂轨</span></div>
+            <div class="pd-totals" id="patrol-totals"></div>
+          </div>
+          <div class="pd-cols" id="patrol-cols"></div>
+          <div class="pd-foot">
+            <div class="map-key" aria-label="地图图例">
+              <span><i class="key-past"></i>已巡</span><span><i class="key-next"></i>待巡</span>
+              <span><i class="key-rail"></i>挂轨</span>
+              <span><i class="key-point"></i>巡检点</span><span><i class="key-robot"></i>机器人</span>
+              <span><i class="key-dock"></i>充电房</span><span><i class="key-zone"></i>看护区</span>
+              <span><i class="key-alert"></i>严重</span><span><i class="key-warning"></i>警告</span>
+            </div>
+            <span class="pd-hint">点击执行中任务定位路线</span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="cmd-col cmd-right">
+        <section class="cmd-panel side-alerts-panel" aria-labelledby="side-alerts-title">
+          <header class="cmd-panel-head">
+            <div class="cmd-panel-title"><span class="sec-idx">04</span><h3 id="side-alerts-title">边巡边检</h3></div>
+            <button class="cmd-panel-sub detail-link" data-detail="alerts" id="side-inspect-summary"></button>
+          </header>
+          <div id="critical-alerts" class="critical-alerts" aria-label="严重未闭环告警"></div>
+          <div class="side-alert-viewport" id="side-alert-viewport">
+            <div id="side-inspect-list" class="side-alert-list" tabindex="0" aria-label="边巡边检警告列表"></div>
+          </div>
+          <div id="side-inspect-pager" class="side-alert-pager"></div>
+        </section>
+
+        <section class="cmd-panel device-panel" aria-labelledby="device-title">
+          <header class="cmd-panel-head">
+            <div class="cmd-panel-title"><span class="sec-idx">05</span><h3 id="device-title">装置情况</h3></div>
+            <span class="cmd-panel-sub">远端与机器人对比</span>
+          </header>
+          <div id="device-situation" class="device-situation"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Map Info Popup (custom overlay) -->
+  <div id="map-info-popup">
+    <div id="map-info-popup-content">
+      <div id="map-popup-body" style="display:none;"></div>
+      <!-- F. 巡检任务执行流 -->
+      <div class="bottom-timeline" id="map-popup-timeline" style="display:none;">
+        <div class="tl-header" id="tl-header"></div>
+        <div class="flow-track" id="tl-track"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="alert-modal" class="detail-overlay" role="dialog" aria-modal="true" aria-labelledby="detail-title" style="display:none">
+    <section class="detail-card">
+      <header><h3 id="detail-title"></h3><button type="button" id="alert-modal-close" aria-label="关闭详情">×</button></header>
+      <div id="alert-modal-body"></div>
+    </section>
+  </div>
+
+  <!-- 机器人/云台控制弹窗 -->
+  <div id="control-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); z-index:9999; flex-direction:column; align-items:center; justify-content:center; backdrop-filter: blur(10px);">
+    <div id="control-modal-close" style="position:absolute; top:30px; right:40px; font-size:32px; color:#fff; cursor:pointer;">×</div>
+    <div class="control-modal-content">
+      <div class="control-modal-header">
+        <h3 class="panel-title" style="margin:0; font-size:18px;">机器人与云台控制</h3>
+        <div class="rs-total">目标: <strong id="control-robot-id">--</strong></div>
+      </div>
+      <div class="control-view-wrap">
+        <div class="control-view-tabs">
+          <button class="control-view-tab active" data-view="optical">光学视角</button>
+          <button class="control-view-tab" data-view="thermal">热成像视角</button>
+        </div>
+        <div id="control-view-screen" class="control-view-screen">
+          <div id="control-view-meta" class="control-view-meta">CAM-01 | OPTICAL</div>
+        </div>
+      </div>
+      <div class="control-grid">
+        <section class="control-panel">
+          <div class="control-title">云台控制</div>
+          <div class="game-pad">
+            <span></span><button class="game-pad-btn" data-ctrl="ptz-up">▲</button><span></span>
+            <button class="game-pad-btn" data-ctrl="ptz-left">◀</button><button class="game-pad-btn center" data-ctrl="ptz-home">◎</button><button class="game-pad-btn" data-ctrl="ptz-right">▶</button>
+            <span></span><button class="game-pad-btn" data-ctrl="ptz-down">▼</button><span></span>
+          </div>
+        </section>
+        <section class="control-panel">
+          <div class="control-title">机器人控制</div>
+          <div class="game-pad">
+            <span></span><button class="game-pad-btn" data-ctrl="bot-forward">▲</button><span></span>
+            <button class="game-pad-btn" data-ctrl="bot-left">◀</button><button class="game-pad-btn danger center" data-ctrl="bot-stop">■</button><button class="game-pad-btn" data-ctrl="bot-right">▶</button>
+            <span></span><button class="game-pad-btn" data-ctrl="bot-backward">▼</button><span></span>
+          </div>
+        </section>
+      </div>
+      <div id="control-feedback" class="control-feedback">就绪，等待控制指令。</div>
+    </div>
+  </div>
+
+  <!-- 环境指标弹窗 -->
+  <div id="env-metric-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.62); z-index:9998; align-items:center; justify-content:center; backdrop-filter: blur(8px);">
+    <div class="env-modal-card">
+      <div class="env-modal-header">
+        <h3 id="env-modal-title">环境指标历史</h3>
+        <button id="env-modal-close" class="env-close-btn">×</button>
+      </div>
+      <div class="env-modal-switch">
+        <button class="env-range-btn active" data-range="7">近7天</button>
+        <button class="env-range-btn" data-range="30">近30天</button>
+      </div>
+      <div class="env-history-head">
+        <span>日期</span>
+        <span id="env-modal-value-label">值</span>
+      </div>
+      <div id="env-modal-history" class="env-history-list"></div>
+    </div>
+  </div>
+
+  <div id="evi-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.9); z-index:9999; flex-direction:column; align-items:center; justify-content:center; padding:40px;">
+    <div id="evi-modal-close" style="position:absolute; top:20px; right:30px; font-size:32px; color:#fff; cursor:pointer;">×</div>
+    <div id="evi-modal-title" style="width:100%; max-width:1200px; margin-bottom:10px; color:#dbe7f5; font-size:18px; font-family:var(--font-data);">巡检影像</div>
+    
+    <div class="evi-tabs" id="modal-evi-tabs" style="margin-bottom: 20px; scale: 1.2;">
+       <button class="e-tab active" data-mode="normal">可见光追踪</button>
+       <button class="e-tab" data-mode="thermal">热红外追踪</button>
+       <button class="e-tab" data-mode="video">巡检异状片段</button>
+    </div>
+
+    <div id="evi-modal-content" style="width:100%; max-width:1200px; height:75%; border:2px solid var(--border-focus); background:url('') center/contain no-repeat; box-shadow:0 0 50px rgba(197,168,123,0.3);">
+       <!-- Content will be mirrored or zoomed -->
+    </div>
+    <div id="evi-modal-thumbs" class="evi-modal-thumbs"></div>
+    <div style="margin-top:20px; color:#fff; text-align:center;">
+       <h2 id="modal-device" style="font-size:24px; color:var(--accent-titan);">设备名称</h2>
+       <div id="modal-meta" style="font-size:14px; color:var(--text-sub); margin-top:10px;">元数据详情</div>
+    </div>
+  </div>
+</div>
+
+  <script src="safety-dashboard/bundle.js"></script>
+</body>
+</html>
