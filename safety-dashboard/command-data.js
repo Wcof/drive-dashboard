@@ -73,6 +73,23 @@ export function nearbySchedule(asOf, items) {
     return { now, first, last, entries: entries.sort((a, b) => a.start - b.start) };
 }
 
+// A linked guard fully within a patrol uses the same interval. Other work
+// keeps its own entry, including work outside the patrol's displayed range.
+export function groupRobotSchedule(entries, robotId) {
+    const events = entries.filter(entry => entry.robotId === robotId);
+    const groups = new Map(events.map(entry => [entry, []]));
+    const embedded = new Set();
+    for (const guard of events) {
+        if (guard.kind !== 'guard' || !guard.shared || !guard.linkedTaskId) continue;
+        const patrol = events.find(entry => entry.kind === 'patrol' && entry.taskId === guard.linkedTaskId
+            && entry.start <= guard.start && entry.end >= guard.end);
+        if (!patrol) continue;
+        groups.get(patrol).push(guard);
+        embedded.add(guard);
+    }
+    return events.filter(entry => !embedded.has(entry)).map(entry => ({ ...entry, guards: groups.get(entry) }));
+}
+
 export function guardSummary(guards) {
     const permits = new Set();
     const executions = new Set();

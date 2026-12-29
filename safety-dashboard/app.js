@@ -1,4 +1,4 @@
-import { alertSummary, compareSamples, fleetSummary, guardSummary, inspectionQuality, nearbySchedule, robotState } from './command-data.js';
+import { alertSummary, compareSamples, fleetSummary, groupRobotSchedule, guardSummary, inspectionQuality, nearbySchedule, robotState } from './command-data.js';
 import { createSiteMap, routePopupPosition } from './site-map.js';
 import {
     EAST_RACK, NORTH_ROAD, RACK_HEIGHT, SOUTH_ROAD, getLayers, getSiteFeatures,
@@ -2482,12 +2482,9 @@ const renderRobotStatus = ({ fleet }) => {
       <span>在线 <b>${fleet.online} / ${robots.length}</b></span>
       <span>执行中 <b>${fleet.executing}</b></span>
       <span>可调度 <b>${fleet.ready}</b> ›</span>`;
-    const { gasSensors, gimbals } = ATTACHMENT_SUMMARY_BASE;
     document.getElementById('robot-stats').innerHTML = `
         <span>今日里程 <b>${distance(r => r.dayKm)}</b></span>
-        <span>累计 <b>${distance(r => ROBOT_MILEAGE_KM[r.id])}</b></span>
-        <span>气体探头 ${gasSensors.total} <em>离线 ${gasSensors.offline}</em></span>
-        <span>云台 ${gimbals.total} <em>离线 ${gimbals.offline}</em></span>`;
+        <span>累计 <b>${distance(r => ROBOT_MILEAGE_KM[r.id])}</b></span>`;
 };
 
 const renderGuardCalendar = () => {
@@ -2515,17 +2512,24 @@ const renderGuardCalendar = () => {
         const charge = batteryPercent(robot.battery);
         const status = ROBOT_BODY_STATE[robotState(robot)];
         const battery = charge === null ? '电量未上报' : `电量 ${charge}%`;
-        const events = entries.filter(e => e.robotId === robot.id);
+        const events = groupRobotSchedule(entries, robot.id);
         const blocks = events.map(entry => {
-            const split = entry.kind === 'patrol' && entry.taskId && events.some(e => e.shared && e.linkedTaskId === entry.taskId);
             const label = `${robot.id} · ${entry.window} · ${entry.shared ? '跟随巡检看护' : entry.label} · ${entry.name}`;
             const width = percent(entry.end) - percent(entry.start);
             const active = entry.start <= now && now < entry.end;
             const shortLabel = entry.kind === 'guard' ? '护' : entry.label[0];
             const action = entry.target ? `data-feature-id="${entry.target}"` : 'data-detail="patrols"';
-            return `<button class="gc-task gc-${entry.kind}${entry.shared ? ' shared' : split ? ' paired' : ''}"
-                style="left:${percent(entry.start)}%;width:${width}%" aria-current="${active ? 'time' : 'false'}" ${action} title="${label}" aria-label="${label}">
-                ${width < 8 ? '' : width < 13 ? shortLabel : entry.label}</button>`;
+            const insets = entry.guards.map(guard => {
+                const description = `${robot.id} · ${guard.window} · 跟随巡检看护 · ${guard.name}`;
+                const current = guard.start <= now && now < guard.end;
+                return `<button class="gc-inset" data-feature-id="${guard.target}" aria-current="${current ? 'time' : 'false'}"
+                    title="${description}" aria-label="${description}">看护</button>`;
+            }).join('');
+            return `<div class="gc-block${insets ? ' has-guard' : ''}" style="left:${percent(entry.start)}%;width:${width}%">
+                <button class="gc-task gc-${entry.kind}" aria-current="${active ? 'time' : 'false'}" ${action} title="${label}" aria-label="${label}">
+                    ${width < 8 ? '' : width < 13 ? shortLabel : entry.label}</button>
+                ${insets ? `<span class="gc-insets" role="group" aria-label="随行任务">${insets}</span>` : ''}
+            </div>`;
         });
         return `<div class="gc-row">
           <button class="gc-robot" style="--charge:${charge ?? 0}%" data-feature-id="${robot.id}" title="${robot.robotType} · ${status} · ${battery}" aria-label="${robot.id} · ${status} · ${battery}">
@@ -2816,7 +2820,6 @@ const renderDeviceSituation = () => {
 
 const renderCommandCenter = () => {
     const metrics = getMetrics();
-    document.getElementById('snapshot-time').textContent = `快照 ${DATA.snapshot.date} ${DATA.snapshot.time}`;
     renderRobotStatus(metrics);
     renderGuardCalendar();
     renderGuardTasks(metrics);

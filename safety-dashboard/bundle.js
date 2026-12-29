@@ -15707,6 +15707,19 @@ void main() {
     }
     return { now, first, last, entries: entries.sort((a, b) => a.start - b.start) };
   }
+  function groupRobotSchedule(entries, robotId) {
+    const events = entries.filter((entry) => entry.robotId === robotId);
+    const groups = new Map(events.map((entry) => [entry, []]));
+    const embedded = /* @__PURE__ */ new Set();
+    for (const guard of events) {
+      if (guard.kind !== "guard" || !guard.shared || !guard.linkedTaskId) continue;
+      const patrol = events.find((entry) => entry.kind === "patrol" && entry.taskId === guard.linkedTaskId && entry.start <= guard.start && entry.end >= guard.end);
+      if (!patrol) continue;
+      groups.get(patrol).push(guard);
+      embedded.add(guard);
+    }
+    return events.filter((entry) => !embedded.has(entry)).map((entry) => ({ ...entry, guards: groups.get(entry) }));
+  }
   function guardSummary(guards) {
     const permits = /* @__PURE__ */ new Set();
     const executions = /* @__PURE__ */ new Set();
@@ -18721,12 +18734,9 @@ void main() {
       <span>\u5728\u7EBF <b>${fleet.online} / ${robots.length}</b></span>
       <span>\u6267\u884C\u4E2D <b>${fleet.executing}</b></span>
       <span>\u53EF\u8C03\u5EA6 <b>${fleet.ready}</b> \u203A</span>`;
-    const { gasSensors, gimbals } = ATTACHMENT_SUMMARY_BASE;
     document.getElementById("robot-stats").innerHTML = `
         <span>\u4ECA\u65E5\u91CC\u7A0B <b>${distance((r) => r.dayKm)}</b></span>
-        <span>\u7D2F\u8BA1 <b>${distance((r) => ROBOT_MILEAGE_KM[r.id])}</b></span>
-        <span>\u6C14\u4F53\u63A2\u5934 ${gasSensors.total} <em>\u79BB\u7EBF ${gasSensors.offline}</em></span>
-        <span>\u4E91\u53F0 ${gimbals.total} <em>\u79BB\u7EBF ${gimbals.offline}</em></span>`;
+        <span>\u7D2F\u8BA1 <b>${distance((r) => ROBOT_MILEAGE_KM[r.id])}</b></span>`;
   };
   var renderGuardCalendar = () => {
     const schedule = nearbySchedule(DATA.snapshot.time, [
@@ -18757,17 +18767,24 @@ void main() {
       const charge = batteryPercent(robot.battery);
       const status = ROBOT_BODY_STATE[robotState(robot)];
       const battery = charge === null ? "\u7535\u91CF\u672A\u4E0A\u62A5" : `\u7535\u91CF ${charge}%`;
-      const events = entries.filter((e) => e.robotId === robot.id);
+      const events = groupRobotSchedule(entries, robot.id);
       const blocks = events.map((entry) => {
-        const split = entry.kind === "patrol" && entry.taskId && events.some((e) => e.shared && e.linkedTaskId === entry.taskId);
         const label = `${robot.id} \xB7 ${entry.window} \xB7 ${entry.shared ? "\u8DDF\u968F\u5DE1\u68C0\u770B\u62A4" : entry.label} \xB7 ${entry.name}`;
         const width = percent(entry.end) - percent(entry.start);
         const active = entry.start <= now && now < entry.end;
         const shortLabel = entry.kind === "guard" ? "\u62A4" : entry.label[0];
         const action = entry.target ? `data-feature-id="${entry.target}"` : 'data-detail="patrols"';
-        return `<button class="gc-task gc-${entry.kind}${entry.shared ? " shared" : split ? " paired" : ""}"
-                style="left:${percent(entry.start)}%;width:${width}%" aria-current="${active ? "time" : "false"}" ${action} title="${label}" aria-label="${label}">
-                ${width < 8 ? "" : width < 13 ? shortLabel : entry.label}</button>`;
+        const insets = entry.guards.map((guard) => {
+          const description = `${robot.id} \xB7 ${guard.window} \xB7 \u8DDF\u968F\u5DE1\u68C0\u770B\u62A4 \xB7 ${guard.name}`;
+          const current = guard.start <= now && now < guard.end;
+          return `<button class="gc-inset" data-feature-id="${guard.target}" aria-current="${current ? "time" : "false"}"
+                    title="${description}" aria-label="${description}">\u770B\u62A4</button>`;
+        }).join("");
+        return `<div class="gc-block${insets ? " has-guard" : ""}" style="left:${percent(entry.start)}%;width:${width}%">
+                <button class="gc-task gc-${entry.kind}" aria-current="${active ? "time" : "false"}" ${action} title="${label}" aria-label="${label}">
+                    ${width < 8 ? "" : width < 13 ? shortLabel : entry.label}</button>
+                ${insets ? `<span class="gc-insets" role="group" aria-label="\u968F\u884C\u4EFB\u52A1">${insets}</span>` : ""}
+            </div>`;
       });
       return `<div class="gc-row">
           <button class="gc-robot" style="--charge:${charge ?? 0}%" data-feature-id="${robot.id}" title="${robot.robotType} \xB7 ${status} \xB7 ${battery}" aria-label="${robot.id} \xB7 ${status} \xB7 ${battery}">
@@ -19045,7 +19062,6 @@ void main() {
   };
   var renderCommandCenter = () => {
     const metrics = getMetrics();
-    document.getElementById("snapshot-time").textContent = `\u5FEB\u7167 ${DATA.snapshot.date} ${DATA.snapshot.time}`;
     renderRobotStatus(metrics);
     renderGuardCalendar();
     renderGuardTasks(metrics);

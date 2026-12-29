@@ -1,10 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alertSummary, compareSamples, fleetSummary, guardSummary, inspectionQuality, nearbySchedule, robotState } from "../safety-dashboard/command-data.js";
+import { alertSummary, compareSamples, fleetSummary, groupRobotSchedule, guardSummary, inspectionQuality, nearbySchedule, robotState } from "../safety-dashboard/command-data.js";
 
 const valid = { time: "09:01", outcome: "valid", evidence: "EV-1" };
 const blocked = { time: "09:02", outcome: "blocked", reason: "遮挡" };
 const check = (attempts, due = "09:00") => ({ due, attempts });
+
+test("accompanying guards share their linked robot patrol while preserving individual detail targets", () => {
+  const patrol = { kind: "patrol", robotId: "R-12", taskId: "T-02", target: "T-02", start: 540, end: 690 };
+  const guard = { kind: "guard", robotId: "R-12", shared: true, linkedTaskId: "T-02", target: "W-01", start: 540, end: 690 };
+  const shorterGuard = { ...guard, target: "W-02", start: 570, end: 620 };
+  const events = [patrol, guard, shorterGuard];
+  assert.deepEqual(groupRobotSchedule(events, "R-12"), [{ ...patrol, guards: [guard, shorterGuard] }]);
+  assert.deepEqual(events, [patrol, guard, shorterGuard]);
+  assert.equal(patrol.guards, undefined);
+});
+
+test("unlinked work, charging, other robots and guard intervals beyond the patrol stay distinct", () => {
+  const patrol = { kind: "patrol", robotId: "R-12", taskId: "T-02", start: 540, end: 690 };
+  const guard = { kind: "guard", robotId: "R-12", shared: true, linkedTaskId: "T-02", start: 540, end: 690 };
+  const separate = [
+    { ...guard, shared: false },
+    { ...guard, linkedTaskId: "T-01" },
+    { ...guard, start: 530 },
+    { ...guard, end: 710 },
+    { ...guard, kind: "charge" },
+  ];
+  const events = [patrol, ...separate, { ...guard, robotId: "R-07" }];
+  assert.deepEqual(groupRobotSchedule(events, "R-12"), [patrol, ...separate].map(entry => ({ ...entry, guards: [] })));
+  assert.deepEqual(groupRobotSchedule(events, "R-00"), []);
+});
 
 test("the five-hour schedule clips partial events, preserves labels and keeps shared tasks", () => {
   const items = ["11:15–12:45", "08:30–09:00", "08:40–10:15", "13:30–15:00", "14:00–16:00", "09:00–11:30", "09:00–11:30"]

@@ -18,12 +18,12 @@ test("the map fills the screen under two floating sidebars and a persistent aler
   const columns = [...html.matchAll(/<aside [^>]*>([\s\S]*?)<\/aside>/g)];
   const titles = columns.map(([, body]) => [...body.matchAll(/<h3 [^>]*>([^<]+)<\/h3>/g)].map(m => m[1]));
   assert.deepEqual(titles, [["机器人", "巡检任务", "作业看护"], ["装置情况"]]);
-  assert.match(html, /演示数据/);
+  assert.doesNotMatch(html, /demo-label|snapshot-label|snapshot-time/);
+  assert.doesNotMatch(app, /getElementById\('snapshot-time'\)/);
 
   [
     "inspection-summary",
     "critical-alerts",
-    "snapshot-time",
     "operations",
     "resources",
     "toggle-sidebar",
@@ -214,8 +214,11 @@ test("the calendar puts charging, patrol and accompanying guard on each robot ro
   for (const source of ["chargingSchedules", "patrolSchedules", "workTickets"]) {
     assert.ok(app.slice(app.indexOf("const renderGuardCalendar")).includes("DATA." + source));
   }
-  assert.ok(app.includes("entries.filter(e => e.robotId === robot.id)"));
-  assert.ok(app.includes("e.shared && e.linkedTaskId === entry.taskId"));
+  assert.ok(app.includes("groupRobotSchedule(entries, robot.id)"));
+  assert.ok(app.includes('class="gc-insets" role="group"'));
+  assert.ok(app.includes('class="gc-inset" data-feature-id="${guard.target}"'));
+  assert.doesNotMatch(commandCss, /gc-task\.paired|gc-task\.shared/);
+  assert.doesNotMatch(html + commandCss, /sec-idx/);
   assert.ok(app.includes("nearbySchedule(DATA.snapshot.time, ["));
   assert.ok(commandCss.includes(".gc-task { position: absolute"));
 });

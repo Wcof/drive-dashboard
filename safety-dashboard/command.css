@@ -57,8 +57,7 @@ html, body {
 .cmd-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .cmd-brand .brand-mark { width: 30px; height: 30px; color: var(--accent-titan); filter: drop-shadow(0 0 8px rgba(201,173,120,.35)); }
 .cmd-brand h1 { font-size: 21px; font-weight: 600; letter-spacing: 3px; color: #f0f4fa; }
-.cmd-brand .demo-label { font-size: 14px; padding: 3px 8px; color: var(--accent-titan); border: 1px solid var(--border-focus); border-radius: 4px; }
-.snapshot-label, .cmd-meta { font-size: 16px; color: var(--text-sub); font-variant-numeric: tabular-nums; }
+.cmd-meta { font-size: 16px; color: var(--text-sub); font-variant-numeric: tabular-nums; }
 .cmd-title {
   position: relative;
   display: grid;
@@ -153,7 +152,6 @@ html, body {
 .cmd-panel-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cmd-panel-title h3 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: 1px; color: #eef5fd; white-space: nowrap; }
 .cmd-panel-sub { font: 15px var(--font-text); color: var(--text-sub); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.sec-idx { display: inline-flex; align-items: center; justify-content: center; width: 29px; height: 22px; font: 600 16px var(--font-data); color: #93eeff; }
 .detail-link { background: none; border: 0; color: var(--accent-titan); cursor: pointer; }
 .empty-message { font-size: 16px; color: var(--text-sub); padding: 12px 0; }
 
@@ -163,8 +161,8 @@ html, body {
 .cmd-col button:hover:not(:disabled) { background-color: rgba(125,186,227,.09); }
 .cmd-col button:focus-visible { outline-offset: -2px; }
 
-/* 机器人排期。共用车辆的看护与巡检分别占据同一时段的上下半行。 */
-.cmd-robot { flex: 30 1 0; --vehicle-width: 71px; }
+/* 近期日程保持单行，共用车辆的看护嵌入关联巡检时段。 */
+.cmd-robot { flex: 0 0 auto; --vehicle-width: 71px; }
 .schedule-heading { display: flex; align-items: center; gap: 6px; }
 .schedule-heading svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .fleet-overview, #patrol-status { display: flex; justify-content: space-between; align-items: center; background: transparent; font-size: 15px; border: 0; color: var(--text-sub); }
@@ -174,16 +172,15 @@ html, body {
 .fleet-overview span:last-child { color: var(--accent-titan); }
 .robot-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; padding-top: 10px; border-top: 1px solid var(--border-subtle); font-size: 15px; color: var(--text-sub); }
 .robot-stats b { margin-left: 5px; color: var(--text-main); }
-.robot-stats em { margin-left: 4px; color: var(--command-amber); font-style: normal; }
 .robot-stats span:nth-child(even) { text-align: right; }
-.guard-calendar, .gc-rows { flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; }
+.guard-calendar, .gc-rows { flex: none; display: flex; flex-direction: column; min-height: 0; position: relative; }
 .gc-axis, .gc-row { display: grid; grid-template-columns: var(--vehicle-width) 1fr; align-items: center; padding-right: 8px; }
 .gc-axis { height: 30px; font-size: 14px; color: var(--text-sub); }
 .gc-ticks { position: relative; height: 18px; font: 14px/18px var(--font-data); }
 .gc-ticks span { position: absolute; white-space: nowrap; transform: translateX(-50%); }
 .gc-ticks span:first-child { transform: translateX(-28%); }
 .gc-ticks span:last-child { transform: translateX(-80%); }
-.gc-row { flex: 1; min-height: 0; border-top: 1px solid var(--border-subtle); }
+.gc-row { flex: 0 0 48px; min-height: 0; border-top: 1px solid var(--border-subtle); }
 .gc-robot { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; color: var(--text-main); font: 17px var(--font-data); cursor: pointer; border: none; background: none; }
 .gc-robot span { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-sub); }
 .gc-robot span::before { content: ''; width: 17px; height: 9px; border: 1px solid var(--command-green); border-radius: 2px; padding: 1px; background: linear-gradient(90deg, var(--command-green) var(--charge), transparent 0) content-box; }
@@ -191,11 +188,14 @@ html, body {
 .gc-grid span, .gc-now { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(138,167,190,.19); font-size: 0; }
 .gc-now { z-index: 2; background: #f0f7ffcc; }
 .gc-now::after { content: ''; position: absolute; top: 0; left: -4px; border: 4.5px solid transparent; border-top: 7px solid var(--text-main); z-index: 2; }
-.gc-track { position: relative; height: 86%; max-height: 58px; background: rgba(133,180,220,.045); color: var(--text-sub); font-size: 14px; }
-.gc-task { position: absolute; top: 8%; height: 84%; border: 1px solid color-mix(in srgb, currentColor 36%, transparent); border-left: 3px solid; border-radius: 4px; font: 600 15px var(--font-text); background: color-mix(in srgb, currentColor 15%, #091524); cursor: pointer; z-index: 1; white-space: nowrap; overflow: hidden; }
-.gc-task[aria-current="time"] { background: color-mix(in srgb, currentColor 28%, #091524); border-color: currentColor; }
-.gc-task.paired, .gc-task.shared { height: 49%; top: 0; }
-.gc-task.shared { top: 51%; }
+.gc-track { position: relative; height: 34px; background: rgba(133,180,220,.045); color: var(--text-sub); font-size: 14px; }
+.gc-block { position: absolute; top: 3px; height: 28px; }
+.gc-task { position: absolute; inset: 0; width: 100%; border: 1px solid color-mix(in srgb, currentColor 36%, transparent); border-left: 2px solid; border-radius: 4px; font: 500 15px var(--font-text); color: inherit; background: color-mix(in srgb, currentColor 15%, #091524); cursor: pointer; z-index: 1; white-space: nowrap; overflow: hidden; padding: 0 4px; }
+.gc-task[aria-current="time"] { background: color-mix(in srgb, currentColor 24%, #091524); border-color: currentColor; }
+.gc-block.has-guard .gc-task { padding-right: 48px; }
+.gc-insets { position: absolute; z-index: 3; right: 4px; top: 4px; display: flex; gap: 3px; }
+.gc-inset { height: 20px; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--accent-titan) 65%, transparent); border-radius: 3px; background: #3a3425; color: var(--accent-titan); font: 500 13px var(--font-text); line-height: 18px; white-space: nowrap; cursor: pointer; }
+.gc-inset[aria-current="time"] { background: #4a3f27; border-color: var(--accent-titan); }
 .gc-patrol { color: var(--command-cyan); }
 .gc-guard { color: var(--accent-titan); }
 .gc-charge { color: var(--command-green); }
