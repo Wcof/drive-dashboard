@@ -46,6 +46,33 @@ export function fleetSummary(robots, guards, patrols) {
     return counts;
 }
 
+function clockMinutes(text) {
+    if (text === '24:00') return 1440;
+    if (typeof text !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(text)) return NaN;
+    const [hour, minute] = text.split(':').map(Number);
+    return hour * 60 + minute;
+}
+
+// Keep one full hour before the snapshot hour where possible. Clip the drawing,
+// preserving the original interval for labels and detail views.
+export function nearbySchedule(asOf, items) {
+    const now = clockMinutes(asOf);
+    if (!Number.isFinite(now) || now >= 1440) return null;
+    const span = 5 * 60;
+    const first = Math.max(0, Math.min(1440 - span, Math.floor(now / 60) * 60 - 60));
+    const last = first + span;
+    const entries = [];
+    for (const item of items) {
+        if (!item.robotId || typeof item.window !== 'string') continue;
+        const bounds = item.window.split('–');
+        if (bounds.length !== 2) continue;
+        const start = Math.max(first, clockMinutes(bounds[0]));
+        const end = Math.min(last, clockMinutes(bounds[1]));
+        if (start < end) entries.push({ ...item, start, end });
+    }
+    return { now, first, last, entries: entries.sort((a, b) => a.start - b.start) };
+}
+
 export function guardSummary(guards) {
     const permits = new Set();
     const executions = new Set();

@@ -61,6 +61,25 @@ export function offsetSite(center, dx, dy, flat, orbit) {
     return siteCoord(Math.max(0, Math.min(1, u)), Math.max(0, Math.min(1, v)), center[2]);
 }
 
+// A count samples a straight segment up to its endpoint. Explicit fractions
+// keep stops apart where the ground road and elevated rack cross in projection.
+export function routeStops(path, intervals) {
+    if (!path.length || intervals.length !== path.length - 1) throw new RangeError('路线与分段数不匹配');
+    const stops = [path[0]];
+    intervals.forEach((interval, i) => {
+        const start = path[i], end = path[i + 1];
+        if (!Array.isArray(interval) && (!Number.isInteger(interval) || interval <= 0)) {
+            throw new RangeError('每段停车点数必须为正整数');
+        }
+        const fractions = Array.isArray(interval) ? interval : Array.from({ length: interval }, (_, j) => (j + 1) / interval);
+        fractions.forEach((fraction, j) => {
+            if (!Number.isFinite(fraction) || !(fraction > (fractions[j - 1] ?? 0) && fraction <= 1)) throw new RangeError('停车位置应按路线顺序排列');
+            stops.push(fraction === 1 ? end : start.map((value, axis) => value + (end[axis] - value) * fraction));
+        });
+    });
+    return stops;
+}
+
 export const WORK_STATUS = {
     guarding: '看护中', pending: '待执行', completed: '已完成', paused: '已挂起', terminated: '已终止'
 };
@@ -91,7 +110,7 @@ export function getSiteFeatures(data, coords) {
     }));
     const points = Object.entries(data.taskHierarchy).flatMap(([taskId, task]) =>
         task.inspectionPoints.map(point => ({
-            ...point, kind: 'point', coords: coords[point.id], taskId, area: point.id.slice(3, 4)
+            ...point, kind: 'point', coords: coords[point.id], taskId, area: point.area ?? point.id.slice(3, 4)
         }))
     );
     const work = data.workTickets.map(ticket => {
@@ -136,7 +155,8 @@ export function searchSite(features, type, text) {
     if (!query) return null;
     const candidates = features.filter(item => type === 'all' || item.kind === type);
     return candidates.find(item => item.id.toLowerCase() === query) || candidates.find(item =>
-        [item.id, item.name, item.ticketNo, item.point?.name, item.pointId, item.robot, item.bot, item.areaName]
+        [item.id, item.name, item.ticketNo, item.point?.name, item.pointId, item.robot, item.bot, item.areaName,
+            item.parkingId, ...(item.objects || []).flatMap(object => [object.id, object.name])]
             .some(field => field?.toLowerCase().includes(query))
     );
 }

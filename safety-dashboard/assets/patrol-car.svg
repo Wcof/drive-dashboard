@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 110" fill="none" stroke-linejoin="round">
+  <defs>
+    <linearGradient id="lid" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#def0fa"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#a7c0d2"/>
+    </linearGradient>
+    <linearGradient id="side" x2="0" y2="1">
+      <stop stop-color="#9aafc5"/><stop offset="1" stop-color="#45586f"/>
+    </linearGradient>
+    <linearGradient id="metal">
+      <stop stop-color="#718599"/><stop offset=".45" stop-color="#f7fcff"/><stop offset="1" stop-color="#94aabf"/>
+    </linearGradient>
+    <g id="wheel" transform="skewY(16)">
+      <path d="M-4-14 6-19C21-22 25 7 13 12L3 16Z" fill="#0c1520"/>
+      <ellipse rx="12" ry="16" fill="#192534" stroke="#061321" stroke-width="3"/>
+      <ellipse rx="7" ry="10" fill="url(#metal)"/>
+      <ellipse rx="3.5" ry="5" fill="#25344a"/>
+    </g>
+    <g id="lens" transform="skewY(-18)">
+      <path d="M-9-9-17-17Q-27-11-20 3L-10 11Z" fill="url(#metal)" stroke="#233449" stroke-width="2.5"/>
+      <rect x="-12" y="-11" width="24" height="23" rx="8" fill="url(#lid)" stroke="#233449" stroke-width="2.5"/>
+      <circle r="7.5" fill="#0a1b31"/><circle r="4" fill="#229dcc"/><circle cx="1.5" cy="-1.5" r="2" fill="#e8ffff"/>
+    </g>
+  </defs>
+  <path d="M12 60 67 40 110 56 103 82 62 101 13 78Z" fill="#091722"/>
+  <use href="#wheel" x="92" y="74"/>
+  <path d="m8 42 47-17 31 11 26 13 1 23-45 17-60-23Z" fill="url(#side)" stroke="#142639" stroke-width="4"/>
+  <path d="m8 42 47-17 31 11 26 13-6 5-38 14-9-2-51-21Z" fill="url(#lid)" stroke="#30475f" stroke-width="2"/>
+  <path d="m60 46 26-10 21 12-36 14-18-11Z" fill="#dbe9f6" stroke="#92a7bb" stroke-width="2"/>
+  <path d="m65 49 18-7 11 5-20 8Z" fill="#516579"/>
+  <path d="m66 69 47-18v21L68 89Z" fill="#26394e"/>
+  <path d="m81 70 21-8v6l-21 8Z" fill="#061424"/>
+  <path d="m71 84 39-15" stroke="#879eb0" stroke-width="3"/>
+  <g fill="#fffbd1" stroke="#ffaf23" stroke-width="3">
+    <circle cx="74" cy="74" r="4.5"/><circle cx="107" cy="61" r="4"/>
+  </g>
+  <path d="m15 50 44 18" stroke="#d8f3ff" stroke-width="3"/>
+  <path d="M13 43V26m6 18V31" stroke="#15263a" stroke-width="3.5" stroke-linecap="round"/>
+  <use href="#wheel" x="17" y="65"/><use href="#wheel" x="52" y="87"/>
+  <ellipse cx="46" cy="42" rx="18" ry="7.5" fill="url(#metal)" stroke="#24374b" stroke-width="3"/>
+  <path d="M39 40V19h14v21q-6 6-14 0Z" fill="url(#metal)" stroke="#273b50" stroke-width="3"/>
+  <path d="M35 28 66 15" stroke="#1e344d" stroke-width="13"/>
+  <path d="M35 26 66 13" stroke="url(#lid)" stroke-width="6"/>
+  <use href="#lens" x="68" y="18"/><use href="#lens" x="36" y="30"/>
+</svg>

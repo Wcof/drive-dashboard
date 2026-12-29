@@ -1,10 +1,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alertSummary, compareSamples, fleetSummary, guardSummary, inspectionQuality, robotState } from "../safety-dashboard/command-metrics.js";
+import { alertSummary, compareSamples, fleetSummary, guardSummary, inspectionQuality, nearbySchedule, robotState } from "../safety-dashboard/command-data.js";
 
 const valid = { time: "09:01", outcome: "valid", evidence: "EV-1" };
 const blocked = { time: "09:02", outcome: "blocked", reason: "遮挡" };
 const check = (attempts, due = "09:00") => ({ due, attempts });
+
+test("the five-hour schedule clips partial events, preserves labels and keeps shared tasks", () => {
+  const items = ["11:15–12:45", "08:30–09:00", "08:40–10:15", "13:30–15:00", "14:00–16:00", "09:00–11:30", "09:00–11:30"]
+    .map((window, id) => ({ id, window, robotId: "R-07" }));
+  const { now, first, last, entries } = nearbySchedule("10:40", items);
+  assert.deepEqual([now, first, last], [640, 540, 840]);
+  assert.deepEqual(entries.map(e => [e.id, e.start, e.end]), [
+    [2, 540, 615], [5, 540, 690], [6, 540, 690], [0, 675, 765], [3, 810, 840],
+  ]);
+  assert.equal(entries[0].window, "08:40–10:15");
+  assert.equal(entries.at(-1).window, "13:30–15:00");
+});
+
+test("the schedule stays inside the snapshot day and skips invalid or unassigned intervals", () => {
+  for (const snapshot of ["24:00", "10:60", null, "", "invalid"]) assert.equal(nearbySchedule(snapshot, []), null);
+  const invalid = ["01:60–02:10", "02:30–02:20", "02:30–02:30", "01:00–02:00–03:00", "03:00–24:01", null]
+    .map(window => ({ robotId: "R-12", window }));
+  invalid.push({ window: "00:00–03:00" });
+  assert.deepEqual(nearbySchedule("00:01", invalid), { first: 0, last: 300, now: 1, entries: [] });
+  const item = { robotId: "R-07", window: "23:00–24:00" };
+  assert.deepEqual(nearbySchedule("23:59", [item]), {
+    first: 1140, last: 1440, now: 1439, entries: [{ ...item, start: 1380, end: 1440 }],
+  });
+});
 
 test("only due inspection items count, with missing data separated from missing visits", () => {
   const result = inspectionQuality([

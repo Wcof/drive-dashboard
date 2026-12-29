@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { OrthographicCamera, Vector3 } from "../safety-dashboard/vendor/three.js";
 import { routePopupPosition } from "../safety-dashboard/site-map.js";
 import {
   BUILDINGS, DEPTH, EAST_RACK, ELEVATION, LAWNS, NORTH_ROAD, PIPE_RACKS,
   PLAN_HEIGHT, PLAN_UNIT, PLAN_WIDTH, RACK_HEIGHT, SITE_POLYGON, SOUTH_ROAD,
-  YAW, getSiteFeatures, isOpenAlert, offsetSite, planCoord, projectSite, searchSite, siteCoord, visibleFeatures,
+  YAW, getSiteFeatures, isOpenAlert, offsetSite, planCoord, projectSite, routeStops, searchSite, siteCoord, visibleFeatures,
 } from "../safety-dashboard/site-model.js";
 
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, actual + " vs " + expected);
@@ -205,4 +206,43 @@ test("the route card clears each selected patrol, its robot and the map controls
       }
     }
   }
+});
+
+test("the demo samples 100 distinct stops and preserves existing work and alert positions", () => {
+  const app = readFileSync(new URL("../safety-dashboard/app.js", import.meta.url), "utf8");
+  const intervals = [...app.matchAll(/intervals: (.+), area: /g)].map(match => JSON.parse(match[1]));
+  const rack = EAST_RACK.map(([x, y]) => planCoord(x, y, RACK_HEIGHT));
+  rack.splice(1, 0, planCoord(1595, 378, RACK_HEIGHT));
+  const north = routeStops(NORTH_ROAD.map(p => planCoord(...p)), intervals[0]);
+  const south = routeStops(SOUTH_ROAD.map(p => planCoord(...p)), intervals[1]);
+  const rail = routeStops(rack, intervals[2]);
+  assert.deepEqual([north.length, south.length, rail.length], [38, 35, 27]);
+  const stops = [...north, ...south, ...rail];
+  assert.equal(new Set(stops.map(p => p.join(","))).size, 100);
+  assert.ok(rail.every(p => p[2] === RACK_HEIGHT));
+  assert.deepEqual(north[7], planCoord(...NORTH_ROAD[2]));
+  assert.deepEqual(north[37], planCoord(...NORTH_ROAD[11]));
+  assert.deepEqual(south[0], planCoord(...SOUTH_ROAD[0]));
+  assert.deepEqual(south[18], planCoord(...SOUTH_ROAD[5]));
+  assert.deepEqual(rail[4], planCoord(...EAST_RACK[2], RACK_HEIGHT));
+  assert.ok(stops.every(p => projectSite(p, false) && projectSite(p, true)));
+});
+
+test("sampling rejects missing segments and invalid or unordered stop fractions", () => {
+  const line = [[1, 1], [3, 2]];
+  for (const invalid of [[], [0], [-1], [1.5], [[0]], [[0.8, 0.5]], [[1.1]], [[NaN]]]) {
+    assert.throws(() => routeStops(line, invalid), RangeError);
+  }
+});
+
+test("the parking position and all its objects resolve to one searchable inspection point", () => {
+  const point = { kind: "point", id: "IP-E3", parkingId: "PS-008", objects: [
+    { id: "OBJ-008-1", name: "冷凝机组轴承" }, { id: "OBJ-008-2", name: "冷媒出口压力表" }
+  ] };
+  for (const keyword of ["ip-e3", "PS-008", "OBJ-008-1", " obj-008-2 ", "冷媒出口压力表"]) {
+    assert.equal(searchSite([point], "point", keyword), point);
+  }
+  assert.equal(searchSite([point], "point", "OBJ-008-9"), undefined);
+  assert.equal(searchSite([point], "work", "PS-008"), undefined);
+  assert.equal(searchSite([point], "all", "  "), null);
 });

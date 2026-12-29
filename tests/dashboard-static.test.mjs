@@ -14,25 +14,25 @@ const siteScene = read("../safety-dashboard/site-scene.js");
 const siteModel = read("../safety-dashboard/site-model.js");
 const standalone = read("../standalone.html");
 
-test("command screen uses the renamed blocks and merged device-status block", () => {
-  [
-    "机器人",
-    "巡检任务",
-    "作业看护",
-    "边巡边检",
-    "装置情况",
-    "演示数据",
-    "四轮 / 挂轨",
-  ].forEach((label) => assert.match(html, new RegExp(label)));
+test("the map fills the screen under two floating sidebars and a persistent alert bubble", () => {
+  const columns = [...html.matchAll(/<aside [^>]*>([\s\S]*?)<\/aside>/g)];
+  const titles = columns.map(([, body]) => [...body.matchAll(/<h3 [^>]*>([^<]+)<\/h3>/g)].map(m => m[1]));
+  assert.deepEqual(titles, [["机器人", "巡检任务", "作业看护"], ["装置情况"]]);
+  assert.match(html, /演示数据/);
 
   [
-    "command-summary",
+    "inspection-summary",
     "critical-alerts",
     "snapshot-time",
-    "robot-body-kpis",
-    "robot-body-list",
-    "guard-summary",
-    "guard-active",
+    "operations",
+    "resources",
+    "toggle-sidebar",
+    "toggle-right",
+    "robot-stats",
+    "alert-bubble",
+    "alert-tray",
+    "fleet-total",
+    "guard-total",
     "guard-calendar",
     "patrol-totals",
     "patrol-cols",
@@ -41,6 +41,16 @@ test("command screen uses the renamed blocks and merged device-status block", ()
     "side-inspect-pager",
     "device-situation",
   ].forEach((nodeId) => assert.match(html, new RegExp(`id="${nodeId}"`)));
+  assert.doesNotMatch(html, /command-summary|patrol-deck|cmd-right|robot-body-list/);
+  assert.match(html, /id="alert-bubble">/);
+  assert.match(html, /id="alert-tray" hidden/);
+  assert.ok(html.indexOf('id="alert-tray"') < html.indexOf('id="resources"'));
+  assert.doesNotMatch(html, /边巡边检|alert-categories|ds-overview/);
+  assert.match(commandCss, /\.cmd-center\s*\{[^}]*position: absolute;[^}]*inset: 0;/);
+  assert.match(commandCss, /\.cmd-col\s*\{[^}]*position: absolute;/);
+  assert.ok(siteMap.includes("observer.observe(leftPanel)"));
+  assert.ok(siteMap.includes("observer.observe(rightPanel)"));
+  assert.ok(app.includes("const frame = map.getFrame()"));
   assert.match(html, /华御智工/);
   assert.match(html, /智能巡检机器人指挥中心 - 华御智工/);
   assert.doesNotMatch(html, /极客光年/);
@@ -142,19 +152,36 @@ test("screen keeps 1920×1080 proportions with one uniform scale and no letterbo
   assert.match(commandCss, /\.side-alert-list\s*\{[^}]*overflow-y:\s*auto/s);
 });
 
-test("plant status merges alarm overview with GDS/SIS/CDS remote-vs-robot comparison", () => {
-  ["装置情况", "报警概览"].forEach((token) => assert.match(`${html}\n${app}`, new RegExp(token)));
-  ["ds-overview", "ds-cmp-row", "ds-cmp-head", "ds-sys", "ds-remote", "ds-robot", "ds-delta"].forEach((token) => {
-    assert.match(app, new RegExp(token));
+test("fleet totals and nearby work share the panel while route and inspection progress stay distinct", () => {
+  const panel = html.slice(html.indexOf('class="cmd-panel cmd-robot"'), html.indexOf('class="cmd-panel cmd-patrol"'));
+  assert.match(panel, /近期日程[\s\S]*id="fleet-total"[\s\S]*id="guard-calendar"[\s\S]*id="robot-stats"/);
+  assert.doesNotMatch(panel, /hidden>|fleet-switch|robot-status/);
+  assert.match(commandCss, /\.gc-robot span::before\s*\{[^}]*width: 17px/);
+  assert.doesNotMatch(app, /class="battery"|fleetView/);
+  assert.ok(app.includes("const due = quality.due.length"));
+  assert.ok(app.includes("const share = count / due * 100"));
+  assert.ok(app.includes("quality.rate === null ? '—'"));
+  assert.ok(app.includes("points.filter(point => point.reached).length"));
+  assert.match(app, /class="pd-progress"/);
+  assert.match(app, /class="quality-ring" data-detail="quality"/);
+});
+
+test("station-wide alerts share the floating tray while device comparisons stay separate", () => {
+  ["装置情况", "全部告警"].forEach((token) => assert.match(`${html}\n${app}`, new RegExp(token)));
+  ["ds-cmp-row", "ds-cmp-head", "ds-sys", "ds-remote", "ds-robot", "ds-delta"].forEach((token) => {
+    assert.match(html + app, new RegExp(token));
     assert.match(commandCss, new RegExp(`\\.${token}`));
   });
-  assert.ok(app.includes("const renderDeviceSituation = ({ alerts })"));
-  assert.ok(app.includes("alerts.open.filter(alert => classifyRiskCategory(alert)"));
+  assert.ok(app.includes("const renderDeviceSituation = ()"));
+  assert.doesNotMatch(html + commandCss + app, /ds-ov-bar|data-overview-cat|alarm-column/);
+  assert.ok(app.includes("alerts: alertSummary(DATA.alerts)"));
+  assert.ok(app.includes("alertTray.hidden = !open"));
+  assert.ok(app.includes("source: '设备监测', apId: 'AP-C3'"));
+  assert.ok(app.includes("alertSource(alert)"));
   assert.ok(app.includes("compareSamples(item)"));
   assert.ok(app.includes("showSampleDetail(btn.dataset.unit, btn.dataset.system)"));
   assert.match(app, /空分装置/);
   assert.match(app, /合成装置/);
-  assert.ok(commandCss.includes("grid-template-columns: repeat(5, 1fr)"));
 });
 
 test("critical alarms stay outside the scrollable three-item carousel", () => {
@@ -177,18 +204,55 @@ test("critical alarms stay outside the scrollable three-item carousel", () => {
   assert.match(commandCss, /\.sap-dot\.is-active/);
 });
 
-test("guard schedule is a per-robot time calendar, not one shared strip", () => {
-  ["guard-calendar", "当日看护排期", "车辆"].forEach((token) => {
-    assert.match(`${html}\n${app}`, new RegExp(token));
-  });
-  ["gc-head", "gc-axis", "gc-rows", "gc-track", "gc-task"].forEach((token) => assert.match(app, new RegExp(token)));
-  assert.match(app, /const renderGuardCalendar = \(tickets\) =>/);
-  assert.match(app, /DATA\.robots\.map\(\(robot\) =>/);
-  assert.match(app, /ticket\.robotId === robot\.id/);
-  assert.match(app, /robotId: 'R-11'/);
-  assert.match(app, /robotId: 'R-07'/);
-  assert.match(commandCss, /\.gc-task\s*\{[^}]*position:\s*absolute/s);
-  assert.doesNotMatch(html, /id="guard-schedule"/);
+test("the calendar puts charging, patrol and accompanying guard on each robot row", () => {
+  for (const token of ["gc-axis", "gc-rows", "gc-track", "gc-task", "gc-robot", "gc-now", "gc-grid"]) {
+    assert.ok((app + html).includes(token));
+  }
+  const fleet = app.slice(app.indexOf("    robots: ["), app.indexOf("    tasks: {"));
+  assert.deepEqual([...fleet.matchAll(/id: '(R-[0-9]+)'/g)].map(m => m[1]), ["R-07", "R-12"]);
+  assert.doesNotMatch(app, /R-11|R-05/);
+  for (const source of ["chargingSchedules", "patrolSchedules", "workTickets"]) {
+    assert.ok(app.slice(app.indexOf("const renderGuardCalendar")).includes("DATA." + source));
+  }
+  assert.ok(app.includes("entries.filter(e => e.robotId === robot.id)"));
+  assert.ok(app.includes("e.shared && e.linkedTaskId === entry.taskId"));
+  assert.ok(app.includes("nearbySchedule(DATA.snapshot.time, ["));
+  assert.ok(commandCss.includes(".gc-task { position: absolute"));
+});
+
+test("both map views use the same local vehicle image and keep the rail trip historical", () => {
+  const image = "safety-dashboard/assets/patrol-car.svg";
+  assert.ok(existsSync(new URL(`../${image}`, import.meta.url)));
+  assert.ok(siteMap.includes(`<img src="${image}"`));
+  assert.ok(mapCss.includes("url('assets/patrol-car.svg')"));
+  assert.match(app, /id: 'P-05', type: '挂轨', state: 'completed'.*taskId: 'T-03'/);
+  assert.match(app, /'T-03': \{\s*bot: 'R-02',[^}]+state: 'completed'/);
+  assert.doesNotMatch(app, /robotId: 'R-02', dockId/);
+  assert.match(app, /target: item.state === 'running' && DATA.robots.find/);
+});
+
+test("the right tool strip groups view, search, layer, plane, orbit and zoom controls", () => {
+  const strip = html.slice(html.indexOf('id="map-toolbar"'), html.indexOf('id="map"'));
+  for (const name of ["全局态势", "巡检路线", "作业看护", "查询", "图层", "放大地图", "缩小地图", "旋转与俯仰"]) {
+    assert.ok(strip.includes('aria-label="' + name + '"'));
+  }
+  assert.ok(strip.includes('id="btn-plane"'));
+  assert.ok(mapCss.slice(mapCss.indexOf(".map-toolbar {"), mapCss.indexOf(".map-tools > i")).includes("flex-direction: column"));
+});
+
+test("both sidebar icons remain independent of the toolbar popovers", () => {
+  for (const source of [html, standalone]) {
+    const tools = source.slice(source.indexOf('id="map-toolbar"'), source.indexOf('class="toolbar-popover"'));
+    const toggles = [...tools.matchAll(/<button class="panel-toggle" ([^>]*)>\s*<svg[^>]*>.*?<\/svg>\s*<\/button>/g)];
+    assert.equal(toggles.length, 2);
+    assert.match(toggles[0][1], /aria-controls="operations".*aria-label="收起左栏"/);
+    assert.match(toggles[1][1], /aria-controls="resources".*aria-label="收起右栏"/);
+    assert.equal(tools.match(/data-popover /g).length, 3);
+    assert.doesNotMatch(source, /panel-switches/);
+  }
+  assert.ok(app.includes("toolbar.querySelectorAll('[data-popover]')"));
+  assert.ok(!app.includes("toolbar.querySelectorAll('[aria-controls]')"));
+  assert.ok(app.includes("button.setAttribute('aria-label', button.title)"));
 });
 
 test("task and guard popups use the command-center card styling", () => {
@@ -245,9 +309,9 @@ test("map keeps its existing search, layer, popup, task and guard interactions",
     .forEach((token) => assert.match(app, new RegExp(token)));
 
   assert.match(app, /data-patrol-task/);
-  assert.match(app, /data-work/);
+  assert.match(app, /data-feature-id/);
   assert.match(app, /data-alert/);
-  assert.match(app, /data-overview-cat/);
+  assert.match(app, /renderAlertBubble/);
   assert.match(app, /renderGuardCalendar/);
 });
 
@@ -258,6 +322,16 @@ test("dashboard reuses the local map asset and local Three.js build", () => {
   assert.ok(existsSync(new URL("../safety-dashboard/vendor/three.js", import.meta.url)));
   assert.ok(existsSync(new URL("../safety-dashboard/assets/site-map-2d.jpg", import.meta.url)));
   assert.ok(Math.abs(FLAT_DEPTH / 1000 - 1558 / 2690) < 1e-6);
+});
+
+test("the local surroundings track the ground plane behind both map views", () => {
+  assert.ok(existsSync(new URL("../safety-dashboard/assets/site-surroundings.jpg", import.meta.url)));
+  assert.ok(html.includes('id="site-surroundings" aria-hidden="true"'));
+  assert.ok(html.indexOf('id="site-surroundings"') < html.indexOf('id="site-scene"'));
+  assert.ok(siteMap.includes("paintSurroundings(cx, cy)"));
+  assert.ok(siteMap.includes("context.createPattern(district, 'repeat')"));
+  assert.match(commandCss, /\.cmd-main::before\s*\{[^}]*linear-gradient\(90deg,[^}]*transparent/);
+  assert.match(commandCss, /\.cmd-main::after\s*\{[^}]*linear-gradient\(270deg,[^}]*transparent/);
 });
 
 test("the 3D model, photo and dashboard use the same plan coordinates", () => {
@@ -271,11 +345,12 @@ test("the 3D model, photo and dashboard use the same plan coordinates", () => {
   });
   ["磷酸铁合成车间", "空分装置", "循环水站", "氧化一线", "成品库", "废水处理"].forEach((label) =>
     assert.match(siteModel, new RegExp(label)));
-  assert.match(app, /'IP-E3': north/);
-  assert.match(app, /'IP-E5': north/);
-  assert.match(app, /'IP-B1': south/);
-  assert.match(app, /'IP-B3': south/);
-  assert.match(app, /coords: rackPatrol.robotCoords/);
+  for (const id of ["IP-E3", "IP-E5", "IP-B1", "IP-B3"]) assert.ok(app.includes("['" + id + "',"));
+  assert.ok(app.includes("a.pointId === pointId"));
+  assert.doesNotMatch(app, /getNearestInspectionPointId/);
+  assert.match(app, /patrolPath\(rail, rail.length - 1\)/);
+  assert.match(app, /coords: northPatrol.robotCoords/);
+  assert.match(app, /coords: southPatrol.robotCoords/);
   assert.doesNotMatch(app, /applySiteLayout/);
   assert.match(siteMap, /route-rail/);
   assert.match(mapCss, /\.site-pin\[hidden\]\s*\{ display: none/);
