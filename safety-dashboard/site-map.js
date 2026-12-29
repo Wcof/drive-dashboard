@@ -1,13 +1,12 @@
 import {
     BUILDINGS, LANDMARKS, getLayers, offsetSite, projectSite, siteCoord,
-    visibleFeatures, YAW, ELEVATION, DEPTH, SITE_POLYGON
+    visibleFeatures, YAW, ELEVATION, DEPTH, PLAN_UNIT, SITE_POLYGON
 } from './site-model.js';
 
 const MIN_TILT = 20 * Math.PI / 180;
 const MAX_TILT = 78 * Math.PI / 180;
 
 const iconPaths = {
-    robot: '<rect x="3" y="6" width="18" height="12" rx="4"/><path d="M12 3v3M8 11v2m8-2v2M1 10v4m22-4v4M7 18v2m10-2v2"/>',
     work: '<path d="M12 2 3 6v6q1 7 9 10 8-3 9-10V6Z M8 12l3 3 5-6"/>',
     dock: '<path d="M14 2 4 14h7l-1 8 10-13h-7z" fill="currentColor"/>',
     alert: '<path d="M12 2 1 21h22Z" fill="currentColor"/><path stroke="var(--bg-deep)" stroke-width="2.8" d="M12 9v4m0 4v.1"/>',
@@ -32,6 +31,7 @@ function makePin(item, labels) {
     pin.dataset.feature = item.id;
     pin.dataset.status = item.state || item.status || '';
     const details = [layerNames[item.kind], item.id, item.name, item.label];
+    if (item.kind === 'point') details.push(item.parkingId, `${item.objects.length} 个巡检对象`, item.reached ? '已到点' : '待巡检');
     if (item.kind === 'work') details.push(item.status, item.method, item.robot, item.route);
     if (item.kind === 'alert') {
         pin.dataset.level = item.level;
@@ -39,7 +39,9 @@ function makePin(item, labels) {
     }
     pin.title = details.filter(Boolean).join(' · ');
     pin.setAttribute('aria-label', pin.title);
-    pin.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${iconPaths[item.kind]}</svg>`;
+    pin.innerHTML = item.kind === 'robot'
+        ? '<img src="safety-dashboard/assets/patrol-car.svg" width="52" height="48" alt="" draggable="false">'
+        : `<svg viewBox="0 0 24 24" aria-hidden="true">${iconPaths[item.kind]}</svg>`;
     const caption = item.kind === 'robot' ? item.id : item.kind === 'work' ? item.name :
         item.kind === 'alert' && item.level === 'danger' ? '严重' : '';
     if (labels && caption) {
@@ -99,9 +101,10 @@ export function routePopupPosition(points, anchor, width, height, w, h) {
 
 // Only the badge moves. Leave a dot on the exact projected position when a
 // robot, ticket, alarm or shared location needs a leader to keep it readable.
-function placePins(pins, project, width, height, used, segments, popup, focusId) {
+function placePins(pins, project, width, height, used, segments, overlays, focusId) {
     const leaders = byId('map-leaders');
     leaders.replaceChildren();
+    const controls = used.slice();
     const anchors = pins.map(({ item, pin }) => {
         const anchor = project(item.coords);
         pin.hidden = !anchor || anchor.x < 0 || anchor.x > width || anchor.y < 0 || anchor.y > height;
@@ -110,7 +113,7 @@ function placePins(pins, project, width, height, used, segments, popup, focusId)
     for (const [index, { pin, item, w, h }] of pins.entries()) {
         const anchor = anchors[index];
         if (!anchor) continue;
-        const avoidPopup = popup && item.id === focusId;
+        const avoidOverlays = item.kind === 'robot' || item.id === focusId;
         const lifted = item.kind === 'work' || item.kind === 'robot';
         const rise = h / 2 + 16;
         const side = w / 2 + 16;
@@ -124,11 +127,11 @@ function placePins(pins, project, width, height, used, segments, popup, focusId)
             const y = clamp(anchor.y + dy, h / 2 + 3, height - h / 2 - 3);
             const rect = { x, y, w, h };
             const distance = Math.hypot(x - anchor.x, y - anchor.y);
-            if (distance >= score || overlaps(rect, used) || (avoidPopup && intersects(rect, popup))) return;
+            if (distance >= score || overlaps(rect, used) || (avoidOverlays && overlaps(rect, overlays))) return;
             const displaced = distance > 0;
             if ((lifted || displaced) && intersects(rect, anchor)) return;
             const leader = [[anchor, rect]];
-            const cost = distance + (overlaps(rect, otherAnchors) ? 110 : 0) +
+            const cost = distance + (overlaps(rect, otherAnchors) && (displaced || item.kind !== 'point') ? 110 : 0) +
                 ((displaced || item.kind !== 'point') && coversRoute(rect, segments) ? 96 : 0) +
                 (displaced && obstacles.some(box => coversRoute(box, leader)) ? 145 : 0);
             if (cost < score) { score = cost; best = rect; }
@@ -141,6 +144,20 @@ function placePins(pins, project, width, height, used, segments, popup, focusId)
                     if (dx || dy) consider(dx, dy);
                 }
                 if (score <= rise) break;
+            }
+        }
+        // A stop behind a floating panel can be far from its edge. Start
+        // at the panel boundary before falling back to a viewport search.
+        if (!best) {
+            for (const box of avoidOverlays ? controls.concat(overlays) : controls) {
+                if (!intersects(anchor, box)) continue;
+                const edgeX = (box.w + w) / 2 + 5, edgeY = (box.h + h) / 2 + 5;
+                for (const sign of [-1, 1]) {
+                    for (const n of [0, 1, -1, 2, -2, 3, -3]) {
+                        consider(box.x + sign * edgeX - anchor.x, n * (h + 4));
+                        consider(n * (w + 4), box.y + sign * edgeY - anchor.y);
+                    }
+                }
             }
         }
         // A tight cluster at low tilt can exhaust the nearby positions.
@@ -186,7 +203,7 @@ function placeBuildingLabels(labels, project, scale, orbit, show, used, segments
             (spanX * sideX + spanZ * sideZ) * anchor[2] : area;
         // Soften the cutoff when fitting a rotated site into the shorter side
         // of the map. Collision checks still use the full, unscaled caption.
-        if (footprint * scale < Math.min(360, w * h / 4)) continue;
+        if (footprint * scale < Math.min(1250, w * h * 0.8)) continue;
         const point = project(anchor);
         if (!point) continue;
         for (const [dx, dy] of labelOffsets) {
@@ -236,6 +253,15 @@ function renderBoard(items, layers) {
 export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
     const root = byId('map');
     const canvas = byId('site-scene');
+    const surroundings = byId('site-surroundings');
+    const context = surroundings.getContext('2d');
+    const district = new Image();
+    let texture;
+    district.onload = () => {
+        texture = context.createPattern(district, 'repeat');
+        invalidate();
+    };
+    district.src = 'safety-dashboard/assets/site-surroundings.jpg';
     const aerial = byId('site-image');
     aerial.style.clipPath = 'polygon(' + SITE_POLYGON.map(([u, v]) => (u * 100) + '% ' + (v * 100) + '%').join(',') + ')';
     const plane = byId('btn-plane');
@@ -244,11 +270,15 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
     const labelLayer = byId('building-labels');
     const paths = byId('patrol-paths');
     const regions = byId('map-regions');
-    const controls = document.querySelectorAll('.map-tools, .orbit-panel, .map-compass');
+    const leftPanel = byId('operations');
+    const rightPanel = byId('resources');
+    const controls = document.querySelectorAll('.cmd-header, .cmd-col, .map-tools, .map-caption, .map-key, .alert-bubble');
+    const details = [byId('map-popup-body'), byId('map-popup-timeline')];
     const controller = new AbortController();
     const { signal } = controller;
-    let park, frame, drag, layers, selected, waypoint;
+    let park, animationFrame, drag, layers, selected, waypoint;
     let width = root.clientWidth, height = root.clientHeight;
+    let frame = measureFrame();
     let zoom = 1, center = siteCoord(0.5, 0.5);
     let fit = 1;
     let flat = false;
@@ -276,11 +306,20 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
     }
 
     const outline = SITE_POLYGON.map(([u, v]) => siteCoord(u, v));
+    // The scene spans the entire page. Cards need a clear rectangle, while
+    // the site also extends into the open space below the device comparison.
+    function measureFrame() {
+        const left = leftPanel.hidden ? 18 : leftPanel.offsetLeft + leftPanel.offsetWidth + 12;
+        const right = rightPanel.hidden ? width - 86 : rightPanel.offsetLeft - 12;
+        const cx = (left + right) / 2 + (width - 86 - right) / 4;
+        return { left, right, cx, cy: height / 2 + 12 };
+    }
     function fitSite() {
         const corners = outline.map(coords => projectSite(coords, flat, orbit));
         const halfW = Math.max(...corners.map(p => Math.abs(p.x)));
         const halfH = Math.max(...corners.map(p => Math.abs(p.y)));
-        fit = Math.min((width - 32) / (2 * halfW), (height - 76) / (2 * halfH));
+        fit = Math.min((Math.min(frame.cx, width - frame.cx) - 32) / halfW,
+            (height - (flat ? 200 : 132)) / (2 * halfH));
     }
     function scale() {
         return zoom * fit;
@@ -290,7 +329,24 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
         if (!point) return null;
         const origin = projectSite(center, flat, orbit);
         const k = scale();
-        return { x: width / 2 + (point.x - origin.x) * k, y: height / 2 + (point.y - origin.y) * k };
+        return { x: frame.cx + (point.x - origin.x) * k, y: frame.cy + (point.y - origin.y) * k };
+    }
+    // Illustrative terrain outside the surveyed outline. Each texture pixel
+    // spans two plan pixels. Project its axes using the same view as the site.
+    function paintSurroundings(cx, cy) {
+        if (!texture) return;
+        if (surroundings.width !== width) surroundings.width = width;
+        if (surroundings.height !== height) surroundings.height = height;
+        const east = project(siteCoord(1, 0.5));
+        const south = project(siteCoord(0.5, 1));
+        const unit = 2 * PLAN_UNIT;
+        const transform = new DOMMatrix([
+            (east.x - cx) * unit / 500, (east.y - cy) * unit / 500,
+            (south.x - cx) * unit / (DEPTH / 2), (south.y - cy) * unit / (DEPTH / 2), cx, cy
+        ]);
+        texture.setTransform(transform.translate(-district.width / 2, -district.height / 2));
+        context.fillStyle = texture;
+        context.fillRect(0, 0, width, height);
     }
     function compassAngle() {
         if (flat) return orbit.yaw;
@@ -302,11 +358,12 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
         if (compass) compass.style.transform = `rotate(${compassAngle()}rad)`;
     }
     function paint() {
-        frame = 0;
+        animationFrame = 0;
         if (document.hidden || !width || !height || !layers) return;
         if (dirty) {
             fitSite();
             const { x: cx, y: cy } = project(siteCoord(0.5, 0.5));
+            paintSurroundings(cx, cy);
             if (flat) {
                 aerial.style.width = `${1000 * scale()}px`;
                 aerial.style.left = `${cx}px`;
@@ -346,14 +403,10 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
                 }
             }
         }
-        const used = Array.from(controls, el => {
-            const size = el.classList.contains('map-compass') ? Math.hypot(el.offsetWidth, el.offsetHeight) : 0;
-            return {
-                x: el.offsetLeft - root.offsetLeft + el.offsetWidth / 2,
-                y: el.offsetTop - root.offsetTop + el.offsetHeight / 2,
-                w: size || el.offsetWidth, h: size || el.offsetHeight
-            };
-        });
+        const used = Array.from(controls, el => ({
+            x: el.offsetLeft + el.offsetWidth / 2, y: el.offsetTop + el.offsetHeight / 2,
+            w: el.offsetWidth, h: el.offsetHeight
+        })).filter(box => box.w && box.h);
         const target = activeRoute && waypoint && project(waypoint);
         if (target) {
             const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -365,25 +418,23 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
             used.push({ ...target, w: 22, h: 22 });
         }
         onMove();
-        // Popups live outside the scaled map. Reserve their actual bounds only
-        // for the selected badge, so unrelated pins stay near their anchors.
-        const card = selected && byId('map-popup-body');
-        let popup;
-        if (card && card.offsetWidth) {
-            const rect = card.getBoundingClientRect();
-            const mapRect = root.getBoundingClientRect();
-            popup = {
+        // Keep vehicles and the selected badge clear of both detail overlays.
+        // The timeline is translated, so measure its on-screen position.
+        const mapRect = selected && root.getBoundingClientRect();
+        const overlays = selected ? details.filter(el => el.offsetWidth).map(el => {
+            const rect = el.getBoundingClientRect();
+            return {
                 x: (rect.left + rect.width / 2 - mapRect.left) * width / mapRect.width,
                 y: (rect.top + rect.height / 2 - mapRect.top) * height / mapRect.height,
-                w: card.offsetWidth, h: card.offsetHeight
+                w: el.offsetWidth, h: el.offsetHeight
             };
-        }
-        placePins(pins, project, width, height, used, segments, popup, activeRoute?.bot || selected);
+        }) : [];
+        placePins(pins, project, width, height, used, segments, overlays, activeRoute?.bot || selected);
         placeBuildingLabels(buildingLabels, project, scale(), orbit, !flat && layers.labels, used, segments, width, height);
     }
     function invalidate(viewChanged = true) {
         if (viewChanged) dirty = true;
-        if (!frame && !signal.aborted && !document.hidden) frame = requestAnimationFrame(paint);
+        if (!animationFrame && !signal.aborted && !document.hidden) animationFrame = requestAnimationFrame(paint);
     }
     function setView(value, location) {
         zoom = clamp(value, 0.7, 4);
@@ -399,6 +450,26 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
     }
     function focus(coords, level = 1.85) {
         if (projectSite(coords, flat, orbit)) setView(level, coords);
+    }
+    // Leave space on the right for the task card and below for the timeline.
+    // Use the projected route bounds, including the elevated rail, on both maps.
+    function focusRoute(route) {
+        const points = [...route.path, ...route.futurePath.slice(1)].map(coords => projectSite(coords, flat, orbit));
+        if (!points.length || points.includes(null)) return;
+        const origin = projectSite(route.coords, flat, orbit);
+        const xs = points.map(p => p.x), ys = points.map(p => p.y);
+        const left = Math.min(...xs), right = Math.max(...xs);
+        const top = Math.min(...ys), bottom = Math.max(...ys);
+        const space = { left: frame.left + 70, right: width - frame.right + 440, top: 200, bottom: 350 };
+        const level = clamp(Math.min(
+            (width - space.left - space.right) / (right - left),
+            (height - space.top - space.bottom) / (bottom - top)
+        ) / fit, 0.7, 2);
+        const targetX = (width + space.left - space.right) / 2;
+        const targetY = (height + space.top - space.bottom) / 2;
+        const dx = (left + right) / 2 - origin.x + (frame.cx - targetX) / (fit * level);
+        const dy = (top + bottom) / 2 - origin.y + (frame.cy - targetY) / (fit * level);
+        setView(level, offsetSite(route.coords, dx, dy, flat, orbit));
     }
     function rotateBy(delta) {
         orbit.yaw = ((orbit.yaw + delta + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
@@ -470,7 +541,7 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
         const bounds = root.getBoundingClientRect();
         const kx = bounds.width ? width / bounds.width : 1;
         const ky = bounds.height ? height / bounds.height : 1;
-        changeZoom(event.deltaY > 0 ? 0.9 : 1.1, (event.clientX - bounds.left) * kx - width / 2, (event.clientY - bounds.top) * ky - height / 2);
+        changeZoom(event.deltaY > 0 ? 0.9 : 1.1, (event.clientX - bounds.left) * kx - frame.cx, (event.clientY - bounds.top) * ky - frame.cy);
     }, { signal, passive: false });
     root.addEventListener('contextmenu', event => event.preventDefault(), { signal });
     root.addEventListener('pointerdown', event => {
@@ -517,20 +588,27 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
     const observer = new ResizeObserver(() => {
         width = root.clientWidth;
         height = root.clientHeight;
-        invalidate();
+        frame = measureFrame();
+        const route = features.find(item => item.kind === 'route' && item.id === selected);
+        if (route && byId('map-popup-body').offsetWidth) {
+            fitSite();
+            focusRoute(route);
+        } else invalidate();
     });
     observer.observe(root);
+    observer.observe(leftPanel);
+    observer.observe(rightPanel);
     document.addEventListener('visibilitychange', () => invalidate(), { signal });
     window.addEventListener('pagehide', event => {
         if (event.persisted) return;
         controller.abort();
         observer.disconnect();
-        cancelAnimationFrame(frame);
+        cancelAnimationFrame(animationFrame);
         park?.dispose();
     }, { signal });
     initScene();
     return {
-        project, focus,
+        project, focus, focusRoute, getFrame: () => frame,
         reset: () => { resetOrbit(); setView(1, siteCoord(0.5, 0.5)); onOrbit?.(); },
         rotateBy, tiltBy, getOrbit,
         update(items, ui, focusId, focusWaypoint) {
@@ -545,7 +623,10 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
             // Keep keyboard traversal in source order. Small route points keep their
             // locations, then place wide badges before the more flexible icons.
             pins.sort((a, b) => pinOrder[a.item.kind] - pinOrder[b.item.kind]);
+            const routeSelected = features.some(item => item.kind === 'route' && item.id === selected);
             for (const entry of pins) {
+                const otherRoute = routeSelected && entry.item.kind === 'point' && entry.item.taskId !== selected;
+                entry.pin.classList.toggle('off-route', otherRoute);
                 entry.w = entry.pin.offsetWidth;
                 entry.h = entry.pin.offsetHeight;
                 entry.pin.classList.toggle('selected', entry.item.id === selected);

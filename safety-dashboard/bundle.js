@@ -49,6 +49,22 @@
     const v = (center[1] - NORTH) / (SOUTH - NORTH) + z / DEPTH;
     return siteCoord(Math.max(0, Math.min(1, u)), Math.max(0, Math.min(1, v)), center[2]);
   }
+  function routeStops(path, intervals) {
+    if (!path.length || intervals.length !== path.length - 1) throw new RangeError("\u8DEF\u7EBF\u4E0E\u5206\u6BB5\u6570\u4E0D\u5339\u914D");
+    const stops = [path[0]];
+    intervals.forEach((interval, i) => {
+      const start = path[i], end = path[i + 1];
+      if (!Array.isArray(interval) && (!Number.isInteger(interval) || interval <= 0)) {
+        throw new RangeError("\u6BCF\u6BB5\u505C\u8F66\u70B9\u6570\u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+      }
+      const fractions = Array.isArray(interval) ? interval : Array.from({ length: interval }, (_, j) => (j + 1) / interval);
+      fractions.forEach((fraction, j) => {
+        if (!Number.isFinite(fraction) || !(fraction > (fractions[j - 1] ?? 0) && fraction <= 1)) throw new RangeError("\u505C\u8F66\u4F4D\u7F6E\u5E94\u6309\u8DEF\u7EBF\u987A\u5E8F\u6392\u5217");
+        stops.push(fraction === 1 ? end : start.map((value, axis) => value + (end[axis] - value) * fraction));
+      });
+    });
+    return stops;
+  }
   function isOpenAlert(alert) {
     return !CLOSED_ALERT_STATES.has(alert.state);
   }
@@ -78,7 +94,7 @@
         kind: "point",
         coords: coords[point.id],
         taskId,
-        area: point.id.slice(3, 4)
+        area: point.area ?? point.id.slice(3, 4)
       }))
     );
     const work = data.workTickets.map((ticket) => {
@@ -132,7 +148,18 @@
     if (!query2) return null;
     const candidates = features.filter((item) => type === "all" || item.kind === type);
     return candidates.find((item) => item.id.toLowerCase() === query2) || candidates.find(
-      (item) => [item.id, item.name, item.ticketNo, item.point?.name, item.pointId, item.robot, item.bot, item.areaName].some((field) => field?.toLowerCase().includes(query2))
+      (item) => [
+        item.id,
+        item.name,
+        item.ticketNo,
+        item.point?.name,
+        item.pointId,
+        item.robot,
+        item.bot,
+        item.areaName,
+        item.parkingId,
+        ...(item.objects || []).flatMap((object) => [object.id, object.name])
+      ].some((field) => field?.toLowerCase().includes(query2))
     );
   }
   var WEST, EAST, NORTH, SOUTH, PLAN_WIDTH, PLAN_HEIGHT, PLAN_UNIT, FLAT_DEPTH, DEPTH, YAW, ELEVATION, planCoord, uv, WORK_STATUS, PATROL_STATUS, CLOSED_ALERT_STATES, SITE_POLYGON, NORTH_ROAD, SOUTH_ROAD, RACK_HEIGHT, EAST_RACK, PIPE_RACKS, LAWNS, BUILDINGS, LANDMARKS;
@@ -15613,7 +15640,7 @@ void main() {
     }
   });
 
-  // safety-dashboard/command-metrics.js
+  // safety-dashboard/command-data.js
   init_site_model();
   function inspectionQuality(checks, asOf) {
     const summary = { valid: 0, missed: 0, blocked: 0, unknown: 0, due: [], rate: null };
@@ -15657,6 +15684,42 @@ void main() {
     }
     return counts;
   }
+  function clockMinutes(text) {
+    if (text === "24:00") return 1440;
+    if (typeof text !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(text)) return NaN;
+    const [hour, minute] = text.split(":").map(Number);
+    return hour * 60 + minute;
+  }
+  function nearbySchedule(asOf, items) {
+    const now = clockMinutes(asOf);
+    if (!Number.isFinite(now) || now >= 1440) return null;
+    const span = 5 * 60;
+    const first = Math.max(0, Math.min(1440 - span, Math.floor(now / 60) * 60 - 60));
+    const last = first + span;
+    const entries = [];
+    for (const item of items) {
+      if (!item.robotId || typeof item.window !== "string") continue;
+      const bounds = item.window.split("\u2013");
+      if (bounds.length !== 2) continue;
+      const start = Math.max(first, clockMinutes(bounds[0]));
+      const end = Math.min(last, clockMinutes(bounds[1]));
+      if (start < end) entries.push({ ...item, start, end });
+    }
+    return { now, first, last, entries: entries.sort((a, b) => a.start - b.start) };
+  }
+  function groupRobotSchedule(entries, robotId) {
+    const events = entries.filter((entry) => entry.robotId === robotId);
+    const groups = new Map(events.map((entry) => [entry, []]));
+    const embedded = /* @__PURE__ */ new Set();
+    for (const guard of events) {
+      if (guard.kind !== "guard" || !guard.shared || !guard.linkedTaskId) continue;
+      const patrol = events.find((entry) => entry.kind === "patrol" && entry.taskId === guard.linkedTaskId && entry.start <= guard.start && entry.end >= guard.end);
+      if (!patrol) continue;
+      groups.get(patrol).push(guard);
+      embedded.add(guard);
+    }
+    return events.filter((entry) => !embedded.has(entry)).map((entry) => ({ ...entry, guards: groups.get(entry) }));
+  }
   function guardSummary(guards) {
     const permits = /* @__PURE__ */ new Set();
     const executions = /* @__PURE__ */ new Set();
@@ -15692,7 +15755,6 @@ void main() {
   var MIN_TILT = 20 * Math.PI / 180;
   var MAX_TILT = 78 * Math.PI / 180;
   var iconPaths = {
-    robot: '<rect x="3" y="6" width="18" height="12" rx="4"/><path d="M12 3v3M8 11v2m8-2v2M1 10v4m22-4v4M7 18v2m10-2v2"/>',
     work: '<path d="M12 2 3 6v6q1 7 9 10 8-3 9-10V6Z M8 12l3 3 5-6"/>',
     dock: '<path d="M14 2 4 14h7l-1 8 10-13h-7z" fill="currentColor"/>',
     alert: '<path d="M12 2 1 21h22Z" fill="currentColor"/><path stroke="var(--bg-deep)" stroke-width="2.8" d="M12 9v4m0 4v.1"/>',
@@ -15742,6 +15804,7 @@ void main() {
     pin.dataset.feature = item.id;
     pin.dataset.status = item.state || item.status || "";
     const details = [layerNames[item.kind], item.id, item.name, item.label];
+    if (item.kind === "point") details.push(item.parkingId, `${item.objects.length} \u4E2A\u5DE1\u68C0\u5BF9\u8C61`, item.reached ? "\u5DF2\u5230\u70B9" : "\u5F85\u5DE1\u68C0");
     if (item.kind === "work") details.push(item.status, item.method, item.robot, item.route);
     if (item.kind === "alert") {
       pin.dataset.level = item.level;
@@ -15749,7 +15812,7 @@ void main() {
     }
     pin.title = details.filter(Boolean).join(" \xB7 ");
     pin.setAttribute("aria-label", pin.title);
-    pin.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${iconPaths[item.kind]}</svg>`;
+    pin.innerHTML = item.kind === "robot" ? '<img src="safety-dashboard/assets/patrol-car.svg" width="52" height="48" alt="" draggable="false">' : `<svg viewBox="0 0 24 24" aria-hidden="true">${iconPaths[item.kind]}</svg>`;
     const caption = item.kind === "robot" ? item.id : item.kind === "work" ? item.name : item.kind === "alert" && item.level === "danger" ? "\u4E25\u91CD" : "";
     if (labels && caption) {
       const name = document.createElement("span");
@@ -15796,9 +15859,10 @@ void main() {
     }
     return best;
   }
-  function placePins(pins, project, width, height, used, segments, popup, focusId) {
+  function placePins(pins, project, width, height, used, segments, overlays, focusId) {
     const leaders = byId("map-leaders");
     leaders.replaceChildren();
+    const controls = used.slice();
     const anchors = pins.map(({ item, pin }) => {
       const anchor = project(item.coords);
       pin.hidden = !anchor || anchor.x < 0 || anchor.x > width || anchor.y < 0 || anchor.y > height;
@@ -15810,11 +15874,11 @@ void main() {
         const y2 = clamp(anchor.y + dy2, h / 2 + 3, height - h / 2 - 3);
         const rect = { x: x2, y: y2, w, h };
         const distance = Math.hypot(x2 - anchor.x, y2 - anchor.y);
-        if (distance >= score || overlaps(rect, used) || avoidPopup && intersects(rect, popup)) return;
+        if (distance >= score || overlaps(rect, used) || avoidOverlays && overlaps(rect, overlays)) return;
         const displaced = distance > 0;
         if ((lifted || displaced) && intersects(rect, anchor)) return;
         const leader = [[anchor, rect]];
-        const cost = distance + (overlaps(rect, otherAnchors) ? 110 : 0) + ((displaced || item.kind !== "point") && coversRoute(rect, segments) ? 96 : 0) + (displaced && obstacles.some((box) => coversRoute(box, leader)) ? 145 : 0);
+        const cost = distance + (overlaps(rect, otherAnchors) && (displaced || item.kind !== "point") ? 110 : 0) + ((displaced || item.kind !== "point") && coversRoute(rect, segments) ? 96 : 0) + (displaced && obstacles.some((box) => coversRoute(box, leader)) ? 145 : 0);
         if (cost < score) {
           score = cost;
           best = rect;
@@ -15822,7 +15886,7 @@ void main() {
       };
       const anchor = anchors[index];
       if (!anchor) continue;
-      const avoidPopup = popup && item.id === focusId;
+      const avoidOverlays = item.kind === "robot" || item.id === focusId;
       const lifted = item.kind === "work" || item.kind === "robot";
       const rise = h / 2 + 16;
       const side = w / 2 + 16;
@@ -15837,6 +15901,18 @@ void main() {
             if (dx2 || dy2) consider(dx2, dy2);
           }
           if (score <= rise) break;
+        }
+      }
+      if (!best) {
+        for (const box of avoidOverlays ? controls.concat(overlays) : controls) {
+          if (!intersects(anchor, box)) continue;
+          const edgeX = (box.w + w) / 2 + 5, edgeY = (box.h + h) / 2 + 5;
+          for (const sign of [-1, 1]) {
+            for (const n of [0, 1, -1, 2, -2, 3, -3]) {
+              consider(box.x + sign * edgeX - anchor.x, n * (h + 4));
+              consider(n * (w + 4), box.y + sign * edgeY - anchor.y);
+            }
+          }
         }
       }
       if (!best && w && h) {
@@ -15873,7 +15949,7 @@ void main() {
       el.hidden = true;
       if (!show) continue;
       const footprint = spanX ? area * Math.sin(orbit.elevation) + (spanX * sideX + spanZ * sideZ) * anchor[2] : area;
-      if (footprint * scale < Math.min(360, w * h / 4)) continue;
+      if (footprint * scale < Math.min(1250, w * h * 0.8)) continue;
       const point = project(anchor);
       if (!point) continue;
       for (const [dx2, dy2] of labelOffsets) {
@@ -15921,6 +15997,15 @@ void main() {
   function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
     const root = byId("map");
     const canvas = byId("site-scene");
+    const surroundings = byId("site-surroundings");
+    const context = surroundings.getContext("2d");
+    const district = new Image();
+    let texture;
+    district.onload = () => {
+      texture = context.createPattern(district, "repeat");
+      invalidate();
+    };
+    district.src = "safety-dashboard/assets/site-surroundings.jpg";
     const aerial = byId("site-image");
     aerial.style.clipPath = "polygon(" + SITE_POLYGON.map(([u, v]) => u * 100 + "% " + v * 100 + "%").join(",") + ")";
     const plane = byId("btn-plane");
@@ -15929,11 +16014,15 @@ void main() {
     const labelLayer = byId("building-labels");
     const paths = byId("patrol-paths");
     const regions = byId("map-regions");
-    const controls = document.querySelectorAll(".map-tools, .orbit-panel, .map-compass");
+    const leftPanel = byId("operations");
+    const rightPanel = byId("resources");
+    const controls = document.querySelectorAll(".cmd-header, .cmd-col, .map-tools, .map-caption, .map-key, .alert-bubble");
+    const details = [byId("map-popup-body"), byId("map-popup-timeline")];
     const controller = new AbortController();
     const { signal } = controller;
-    let park, frame, drag, layers, selected, waypoint;
+    let park, animationFrame, drag, layers, selected, waypoint;
     let width = root.clientWidth, height = root.clientHeight;
+    let frame = measureFrame();
     let zoom = 1, center = siteCoord(0.5, 0.5);
     let fit = 1;
     let flat = false;
@@ -15962,11 +16051,20 @@ void main() {
       label.h = label.el.offsetHeight;
     }
     const outline = SITE_POLYGON.map(([u, v]) => siteCoord(u, v));
+    function measureFrame() {
+      const left = leftPanel.hidden ? 18 : leftPanel.offsetLeft + leftPanel.offsetWidth + 12;
+      const right = rightPanel.hidden ? width - 86 : rightPanel.offsetLeft - 12;
+      const cx2 = (left + right) / 2 + (width - 86 - right) / 4;
+      return { left, right, cx: cx2, cy: height / 2 + 12 };
+    }
     function fitSite() {
       const corners = outline.map((coords) => projectSite(coords, flat, orbit));
       const halfW = Math.max(...corners.map((p) => Math.abs(p.x)));
       const halfH = Math.max(...corners.map((p) => Math.abs(p.y)));
-      fit = Math.min((width - 32) / (2 * halfW), (height - 76) / (2 * halfH));
+      fit = Math.min(
+        (Math.min(frame.cx, width - frame.cx) - 32) / halfW,
+        (height - (flat ? 200 : 132)) / (2 * halfH)
+      );
     }
     function scale() {
       return zoom * fit;
@@ -15976,7 +16074,26 @@ void main() {
       if (!point) return null;
       const origin = projectSite(center, flat, orbit);
       const k = scale();
-      return { x: width / 2 + (point.x - origin.x) * k, y: height / 2 + (point.y - origin.y) * k };
+      return { x: frame.cx + (point.x - origin.x) * k, y: frame.cy + (point.y - origin.y) * k };
+    }
+    function paintSurroundings(cx2, cy2) {
+      if (!texture) return;
+      if (surroundings.width !== width) surroundings.width = width;
+      if (surroundings.height !== height) surroundings.height = height;
+      const east = project(siteCoord(1, 0.5));
+      const south2 = project(siteCoord(0.5, 1));
+      const unit = 2 * PLAN_UNIT;
+      const transform = new DOMMatrix([
+        (east.x - cx2) * unit / 500,
+        (east.y - cy2) * unit / 500,
+        (south2.x - cx2) * unit / (DEPTH / 2),
+        (south2.y - cy2) * unit / (DEPTH / 2),
+        cx2,
+        cy2
+      ]);
+      texture.setTransform(transform.translate(-district.width / 2, -district.height / 2));
+      context.fillStyle = texture;
+      context.fillRect(0, 0, width, height);
     }
     function compassAngle() {
       if (flat) return orbit.yaw;
@@ -15988,11 +16105,12 @@ void main() {
       if (compass) compass.style.transform = `rotate(${compassAngle()}rad)`;
     }
     function paint() {
-      frame = 0;
+      animationFrame = 0;
       if (document.hidden || !width || !height || !layers) return;
       if (dirty) {
         fitSite();
         const { x: cx2, y: cy2 } = project(siteCoord(0.5, 0.5));
+        paintSurroundings(cx2, cy2);
         if (flat) {
           aerial.style.width = `${1e3 * scale()}px`;
           aerial.style.left = `${cx2}px`;
@@ -16032,15 +16150,12 @@ void main() {
           }
         }
       }
-      const used = Array.from(controls, (el) => {
-        const size = el.classList.contains("map-compass") ? Math.hypot(el.offsetWidth, el.offsetHeight) : 0;
-        return {
-          x: el.offsetLeft - root.offsetLeft + el.offsetWidth / 2,
-          y: el.offsetTop - root.offsetTop + el.offsetHeight / 2,
-          w: size || el.offsetWidth,
-          h: size || el.offsetHeight
-        };
-      });
+      const used = Array.from(controls, (el) => ({
+        x: el.offsetLeft + el.offsetWidth / 2,
+        y: el.offsetTop + el.offsetHeight / 2,
+        w: el.offsetWidth,
+        h: el.offsetHeight
+      })).filter((box) => box.w && box.h);
       const target = activeRoute && waypoint && project(waypoint);
       if (target) {
         const ring = document.createElementNS("http://www.w3.org/2000/svg", "circle");
@@ -16052,24 +16167,22 @@ void main() {
         used.push({ ...target, w: 22, h: 22 });
       }
       onMove();
-      const card = selected && byId("map-popup-body");
-      let popup;
-      if (card && card.offsetWidth) {
-        const rect = card.getBoundingClientRect();
-        const mapRect = root.getBoundingClientRect();
-        popup = {
+      const mapRect = selected && root.getBoundingClientRect();
+      const overlays = selected ? details.filter((el) => el.offsetWidth).map((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
           x: (rect.left + rect.width / 2 - mapRect.left) * width / mapRect.width,
           y: (rect.top + rect.height / 2 - mapRect.top) * height / mapRect.height,
-          w: card.offsetWidth,
-          h: card.offsetHeight
+          w: el.offsetWidth,
+          h: el.offsetHeight
         };
-      }
-      placePins(pins, project, width, height, used, segments, popup, activeRoute?.bot || selected);
+      }) : [];
+      placePins(pins, project, width, height, used, segments, overlays, activeRoute?.bot || selected);
       placeBuildingLabels(buildingLabels, project, scale(), orbit, !flat && layers.labels, used, segments, width, height);
     }
     function invalidate(viewChanged = true) {
       if (viewChanged) dirty = true;
-      if (!frame && !signal.aborted && !document.hidden) frame = requestAnimationFrame(paint);
+      if (!animationFrame && !signal.aborted && !document.hidden) animationFrame = requestAnimationFrame(paint);
     }
     function setView(value, location) {
       zoom = clamp(value, 0.7, 4);
@@ -16085,6 +16198,24 @@ void main() {
     }
     function focus(coords, level = 1.85) {
       if (projectSite(coords, flat, orbit)) setView(level, coords);
+    }
+    function focusRoute(route) {
+      const points = [...route.path, ...route.futurePath.slice(1)].map((coords) => projectSite(coords, flat, orbit));
+      if (!points.length || points.includes(null)) return;
+      const origin = projectSite(route.coords, flat, orbit);
+      const xs2 = points.map((p) => p.x), ys2 = points.map((p) => p.y);
+      const left = Math.min(...xs2), right = Math.max(...xs2);
+      const top = Math.min(...ys2), bottom = Math.max(...ys2);
+      const space = { left: frame.left + 70, right: width - frame.right + 440, top: 200, bottom: 350 };
+      const level = clamp(Math.min(
+        (width - space.left - space.right) / (right - left),
+        (height - space.top - space.bottom) / (bottom - top)
+      ) / fit, 0.7, 2);
+      const targetX = (width + space.left - space.right) / 2;
+      const targetY = (height + space.top - space.bottom) / 2;
+      const dx2 = (left + right) / 2 - origin.x + (frame.cx - targetX) / (fit * level);
+      const dy2 = (top + bottom) / 2 - origin.y + (frame.cy - targetY) / (fit * level);
+      setView(level, offsetSite(route.coords, dx2, dy2, flat, orbit));
     }
     function rotateBy(delta) {
       orbit.yaw = ((orbit.yaw + delta + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
@@ -16158,7 +16289,7 @@ void main() {
       const bounds = root.getBoundingClientRect();
       const kx2 = bounds.width ? width / bounds.width : 1;
       const ky2 = bounds.height ? height / bounds.height : 1;
-      changeZoom(event.deltaY > 0 ? 0.9 : 1.1, (event.clientX - bounds.left) * kx2 - width / 2, (event.clientY - bounds.top) * ky2 - height / 2);
+      changeZoom(event.deltaY > 0 ? 0.9 : 1.1, (event.clientX - bounds.left) * kx2 - frame.cx, (event.clientY - bounds.top) * ky2 - frame.cy);
     }, { signal, passive: false });
     root.addEventListener("contextmenu", (event) => event.preventDefault(), { signal });
     root.addEventListener("pointerdown", (event) => {
@@ -16207,21 +16338,30 @@ void main() {
     const observer = new ResizeObserver(() => {
       width = root.clientWidth;
       height = root.clientHeight;
-      invalidate();
+      frame = measureFrame();
+      const route = features.find((item) => item.kind === "route" && item.id === selected);
+      if (route && byId("map-popup-body").offsetWidth) {
+        fitSite();
+        focusRoute(route);
+      } else invalidate();
     });
     observer.observe(root);
+    observer.observe(leftPanel);
+    observer.observe(rightPanel);
     document.addEventListener("visibilitychange", () => invalidate(), { signal });
     window.addEventListener("pagehide", (event) => {
       if (event.persisted) return;
       controller.abort();
       observer.disconnect();
-      cancelAnimationFrame(frame);
+      cancelAnimationFrame(animationFrame);
       park?.dispose();
     }, { signal });
     initScene();
     return {
       project,
       focus,
+      focusRoute,
+      getFrame: () => frame,
       reset: () => {
         resetOrbit();
         setView(1, siteCoord(0.5, 0.5));
@@ -16239,7 +16379,10 @@ void main() {
         pins = features.filter((item) => item.kind !== "route" && (item.kind !== "work" || layers.work)).map((item) => ({ item, pin: makePin(item, layers.labels) }));
         pinLayer.replaceChildren(...pins.map(({ pin }) => pin));
         pins.sort((a, b) => pinOrder[a.item.kind] - pinOrder[b.item.kind]);
+        const routeSelected = features.some((item) => item.kind === "route" && item.id === selected);
         for (const entry of pins) {
+          const otherRoute = routeSelected && entry.item.kind === "point" && entry.item.taskId !== selected;
+          entry.pin.classList.toggle("off-route", otherRoute);
           entry.w = entry.pin.offsetWidth;
           entry.h = entry.pin.offsetHeight;
           entry.pin.classList.toggle("selected", entry.item.id === selected);
@@ -16271,7 +16414,7 @@ void main() {
     currentRobotId: "R-07",
     currentTaskId: "T-01",
     viewMode: "global",
-    selectedRobotIds: ["R-07", "R-12", "R-02", "R-11", "R-05"],
+    selectedRobotIds: ["R-07", "R-12"],
     currentAlertId: null,
     alertView: null,
     currentDockId: null,
@@ -16292,6 +16435,8 @@ void main() {
     currentControlRobotId: null,
     mapUi: defaultLayers(),
     autoRotate: false,
+    panels: { operations: true, resources: true },
+    trayOpen: false,
     alertCarouselPage: 0,
     alertCarouselPauseUntil: 0,
     alertCarouselPaused: false,
@@ -16301,10 +16446,7 @@ void main() {
   var alertCarouselTimer = null;
   var ROBOT_MILEAGE_KM = {
     "R-07": 4820,
-    "R-12": 3960,
-    "R-02": 2740,
-    "R-11": 3210,
-    "R-05": 3920
+    "R-12": 3960
   };
   var ENV_METRIC_DEFS = {
     O2: { label: "\u6C27\u6C14 O2", unit: "\u6B21" },
@@ -16345,7 +16487,7 @@ void main() {
   var checksAtPoint = (pointId) => inspectionQuality(DATA.inspectionChecks, DATA.snapshot.time).due.filter((check) => (check.pointId || check.target) === pointId);
   var getDockQueueStats = (dock) => {
     const charging = dock.status === "charging" ? 1 : 0;
-    const parked = dock.status === "safe" ? 1 : 0;
+    const parked = dock.status === "safe" && dock.bot && dock.bot !== "\u7A7A\u95F2" ? 1 : 0;
     const fullNotLeave = dock.fullNotLeave ?? (dock.status === "safe" ? 1 : 0);
     const queue = dock.queueCount ?? (dock.status === "charging" ? 1 : 0);
     return { charging, parked, fullNotLeave, queue };
@@ -16389,33 +16531,33 @@ void main() {
     const el = document.getElementById("map-popup-body");
     const point = map.project(coords);
     if (!point || !el) return;
-    const screen = document.getElementById("screen");
-    const screenRect = screen.getBoundingClientRect();
-    const scale = screenRect.width / screen.clientWidth || 1;
-    const rect = document.getElementById("map").getBoundingClientRect();
-    const mapLeft = (rect.left - screenRect.left) / scale;
-    const mapTop = (rect.top - screenRect.top) / scale;
-    const width = rect.width / scale;
-    const height = rect.height / scale;
+    const frame = map.getFrame();
+    const width = frame.right - frame.left;
+    const height = document.getElementById("map").clientHeight;
     const w = el.offsetWidth;
+    const timeline = document.getElementById("map-popup-timeline");
+    timeline.style.left = frame.left + width / 2 + "px";
+    const bottom = height - (timeline.offsetHeight ? timeline.offsetHeight + 104 : 84);
+    const topInset = 136;
+    el.style.setProperty("--popup-height", bottom - topInset + "px");
     if (state.lastClick.type === "route") {
       const task = DATA.tasks[state.lastClick.id];
       const points = [...task.path, ...task.futurePath.slice(1)].map(map.project);
       if (points.every(Boolean)) {
-        const pos = routePopupPosition(points, point, width, height, w, el.offsetHeight);
-        el.style.left = mapLeft + pos.left + "px";
-        el.style.top = mapTop + pos.top + "px";
+        const local = (p) => ({ x: p.x - frame.left, y: p.y - topInset });
+        const pos = routePopupPosition(points.map(local), local(point), width + 36, bottom - topInset, w, el.offsetHeight);
+        el.style.left = frame.left + pos.left + "px";
+        el.style.top = topInset + pos.top + "px";
         return;
       }
     }
-    const right = point.x + w + 100 <= width - 56;
+    const right = point.x + w + 100 <= frame.right;
     const left = right ? point.x + 100 : point.x - w - 100;
-    const bottom = height - (left < 250 ? 96 : 8);
-    el.style.setProperty("--popup-height", bottom - 8 + "px");
     const top = Math.min(point.y - el.offsetHeight / 2, bottom - el.offsetHeight);
-    el.style.left = mapLeft + Math.max(8, Math.min(left, width - w - 56)) + "px";
-    el.style.top = mapTop + Math.max(8, top) + "px";
+    el.style.left = Math.max(frame.left, Math.min(left, frame.right - w)) + "px";
+    el.style.top = Math.max(topInset, top) + "px";
   };
+  var batteryPercent = (value) => Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
   var showRobotPopup = (robotId) => {
     try {
       closeMapPopup();
@@ -16426,7 +16568,7 @@ void main() {
       }
       const t = DATA.tasks[r.taskId] || {};
       const activeNode = t.timeline?.nodes?.find((n) => n.status === "active") || t.timeline?.nodes?.[0];
-      const taskPoints = (DATA.taskHierarchy[r.taskId]?.inspectionPoints || []).filter((point) => point.status !== "pending");
+      const taskPoints = (DATA.taskHierarchy[r.taskId]?.inspectionPoints || []).filter((point) => point.reached && point.monitorPoints.length);
       const selectedPoint = taskPoints.find((point) => point.id === state.currentInspectionPointId) || taskPoints.at(-1);
       const metrics = selectedPoint?.monitorPoints?.[0]?.metrics;
       const formatKm = (n) => Number.isFinite(n) ? `${n.toLocaleString("en-US")} km` : "\u2014";
@@ -16434,7 +16576,7 @@ void main() {
         ["\u5F53\u524D\u4EFB\u52A1", t.taskName || "\u65E0\u6267\u884C\u4EFB\u52A1"],
         ["\u5F53\u524D\u76EE\u6807", activeNode?.name || "\u2014"],
         ["\u8FDE\u63A5\u72B6\u6001", r.online === true ? "\u5728\u7EBF" : r.online === false ? "\u79BB\u7EBF" : "\u672A\u4E0A\u62A5"],
-        ["\u5269\u4F59\u7535\u91CF", Number.isFinite(r.battery) ? r.battery + "%" : "\u2014"],
+        ["\u5269\u4F59\u7535\u91CF", batteryPercent(r.battery) === null ? "\u2014" : r.battery + "%"],
         ["\u5F53\u65E5\u91CC\u7A0B", formatKm(r.dayKm)],
         ["\u7D2F\u8BA1\u91CC\u7A0B", formatKm(ROBOT_MILEAGE_KM[r.id])]
       ];
@@ -16529,22 +16671,17 @@ void main() {
         console.warn("[Popup] No coords for:", pointId);
         return;
       }
-      const stMap = { running: "\u5DE1\u68C0\u4E2D", pending: "\u5F85\u5DE1\u68C0", completed: "\u5DF2\u5B8C\u6210", warn: "\u6709\u544A\u8B66", danger: "\u4E25\u91CD\u544A\u8B66" };
-      const stTag = { running: "gold", pending: "smog", completed: "safe", warn: "warn" };
+      const stMap = { arrived: "\u5DF2\u5230\u70B9", running: "\u5DE1\u68C0\u4E2D", pending: "\u5F85\u5DE1\u68C0", completed: "\u5DF2\u5B8C\u6210", warn: "\u6709\u544A\u8B66", danger: "\u4E25\u91CD\u544A\u8B66" };
+      const stTag = { danger: "danger", running: "gold", pending: "smog", completed: "safe", warn: "warn" };
       const monitor = point.monitorPoints?.[0];
       const metrics = monitor?.metrics || {};
       const timelineNodes = taskData?.timeline?.nodes || [];
-      const matchIdx = timelineNodes.findIndex((n) => {
-        if (!Array.isArray(n.coords)) return false;
-        return Math.abs(n.coords[0] - coords[0]) < 2e-4 && Math.abs(n.coords[1] - coords[1]) < 2e-4;
-      });
+      const matchIdx = timelineNodes.findIndex((n) => getInspectionPointIdByCoords(n.coords) === pointId);
       let inspectTimeText = "\u5F85\u5DE1\u68C0";
       if (point.status !== "pending" && matchIdx >= 0) {
         const endTime = timelineNodes[matchIdx]?.time || "--";
         const startTime = timelineNodes[Math.max(0, matchIdx - 1)]?.time || endTime;
         inspectTimeText = `${startTime} - ${endTime}`;
-      } else if (point.status !== "pending" && point.progress) {
-        inspectTimeText = `\u6700\u8FD1\u4E00\u6B21\u5DE1\u68C0\uFF08\u8FDB\u5EA6 ${point.progress}\uFF09`;
       }
       const checks = checksAtPoint(pointId);
       const gaps = checks.filter((check) => check.outcome !== "valid");
@@ -16562,10 +16699,8 @@ void main() {
           makeMockImg(`${point.name} \u7535\u7F06\u6E29\u5DEE`, "#3a1c23", "#5f2d36")
         ]
       };
-      const pointAlert = DATA.alerts.find((a) => {
-        if (!isOpenAlert(a) || !Array.isArray(a.coords)) return false;
-        return Math.abs(a.coords[0] - coords[0]) < 2e-4 && Math.abs(a.coords[1] - coords[1]) < 2e-4;
-      });
+      const pointAlert = DATA.alerts.find((a) => isOpenAlert(a) && a.pointId === pointId);
+      const hasMedia = point.reached && Boolean(monitor) && pointAlert?.category !== "capture";
       const envOverviewHtml = Object.keys(metrics).slice(0, 6).map((k) => {
         const m = metrics[k];
         return `<div class="point-env-card">
@@ -16608,19 +16743,25 @@ void main() {
       const defaultMediaDisplay = pointAlert ? "none" : "block";
       const defaultAlertDisplay = pointAlert ? "block" : "none";
       const html = `
-        <div class="map-popup">
+        <div class="map-popup stop-popup">
             <div class="popup-header">
                 <span class="popup-title">${point.name}</span>
                 <span class="tag ${stTag[point.status] || "smog"}">${gaps.length ? "\u5F85\u8865\u68C0" : stMap[point.status] || point.status}</span>
-                <span class="popup-close-btn" onclick="closeMapPopup()">\u2715</span>
+                <button class="popup-close-btn" aria-label="\u5173\u95ED\u8BE6\u60C5" onclick="closeMapPopup()">\xD7</button>
             </div>
             <div class="popup-body">
+                <div class="stop-info">\u5DE1\u68C0\u70B9 ${point.id} \xB7 \u505C\u8F66\u70B9 ${point.parkingId}</div>
+                <div class="stop-objects">
+                  <strong>\u5DE1\u68C0\u5BF9\u8C61\uFF08${point.objects.length}\uFF09</strong>
+                  ${point.objects.map((obj) => `<div><code>${obj.id}</code><span>${obj.name}</span><b>${obj.method}</b></div>`).join("")}
+                </div>
+                ${pointAlert && !hasMedia ? `<button class="point-alert-btn" data-alert-action="detail">${pointAlert.defect} \xB7 \u67E5\u770B\u544A\u8B66 \u203A</button>` : ""}
                 ${gaps.map((check) => `<p class="point-gap">${check.name} \xB7 ${check.due} \u5230\u671F<br>${CHECK_LABEL[check.outcome]} \xB7 ${check.latest?.reason || "\u65E0\u6709\u6548\u8BB0\u5F55\uFF0C\u9700\u8865\u68C0"}</p>`).join("")}
                 <div class="popup-stats">
                     <div class="popup-stat"><span class="popup-stat-label">\u5173\u8054\u5DE1\u68C0</span><span class="popup-stat-value">${taskData.bot} \xB7 ${taskId}</span></div>
-                    <div class="popup-stat"><span class="popup-stat-label">\u5230\u671F\u68C0\u67E5\u9879</span><span class="popup-stat-value">${checks.length ? `\u6709\u6548 ${checks.length - gaps.length} / ${checks.length} \u9879` : "\u5C1A\u672A\u5230\u671F"}</span></div>
+                    <div class="popup-stat"><span class="popup-stat-label">\u5230\u671F\u68C0\u67E5\u9879</span><span class="popup-stat-value">${checks.length ? `\u6709\u6548 ${checks.length - gaps.length} / ${checks.length} \u9879` : "\u6682\u65E0\u5230\u671F\u8BB0\u5F55"}</span></div>
                 </div>
-                <div class="point-photo-section" ${point.status === "pending" ? "hidden" : ""}>
+                <div class="point-photo-section" ${hasMedia ? "" : "hidden"}>
                     <div class="popup-metrics-title">\u5DE1\u68C0\u4FE1\u606F \xB7 \u6F14\u793A\u5F71\u50CF</div>
                     <div class="point-photo-tabs">
                         <button class="point-photo-tab${defaultMediaActive}" data-view="media">\u6700\u65B0\u5F71\u50CF</button>
@@ -16640,7 +16781,7 @@ void main() {
                     </div>
                 </div>
                 <div class="popup-metrics-section">
-                    <div class="popup-metrics-title">${point.status === "pending" ? "\u5F85\u5DE1\u68C0\uFF0C\u6682\u65E0\u672C\u6B21\u91C7\u96C6\u8BB0\u5F55" : "\u73AF\u5883\u91C7\u96C6\u8BB0\u5F55"}</div>
+                    <div class="popup-metrics-title">${!point.reached ? "\u5F85\u5DE1\u68C0\uFF0C\u6682\u65E0\u672C\u6B21\u91C7\u96C6\u8BB0\u5F55" : monitor ? "\u73AF\u5883\u91C7\u96C6\u8BB0\u5F55" : "\u6682\u65E0\u73AF\u5883\u91C7\u96C6\u8BB0\u5F55"}</div>
                     <div class="point-env-grid">${point.status === "pending" ? "" : envOverviewHtml}</div>
                 </div>
             </div>
@@ -16754,7 +16895,6 @@ void main() {
         });
       }
       positionPopupAtFeature(coords);
-      console.log("[Popup] Inspection point popup shown for:", pointId);
     } catch (err) {
       console.error("[Popup] Error showing inspection point popup:", err);
     }
@@ -16770,6 +16910,7 @@ void main() {
       const statusText = dock.status === "charging" ? "\u670D\u52A1\u4E2D" : "\u5F85\u547D";
       const statusClass = dock.status === "charging" ? "highlight" : "safe-txt";
       const currentRobot = dock.status === "charging" ? dock.bot : "\u6682\u65E0";
+      const charges = DATA.chargingSchedules.filter((entry) => entry.dockId === dock.id);
       const html = `
         <div class="map-popup">
             <div class="popup-header">
@@ -16778,6 +16919,8 @@ void main() {
                 <span class="popup-close-btn" onclick="closeMapPopup()">\u2715</span>
             </div>
             <div class="popup-body">
+                ${charges.length ? `<div class="stop-objects"><strong>\u5F53\u65E5\u5145\u7535\u6392\u671F</strong>
+                    ${charges.map((c) => `<span>${c.robotId} \xB7 ${c.window}</span>`).join("")}</div>` : ""}
                 <div class="popup-stats">
                     <div class="popup-stat">
                         <span class="popup-stat-label">\u5F53\u524D\u72B6\u6001</span>
@@ -16889,16 +17032,6 @@ void main() {
   var north = NORTH_ROAD.map(([x, y]) => planCoord(x, y));
   var south = SOUTH_ROAD.map(([x, y]) => planCoord(x, y));
   var rail = EAST_RACK.map(([x, y]) => planCoord(x, y, RACK_HEIGHT));
-  var INSPECTION_POINT_COORDS = {
-    "IP-E3": north[2],
-    // 合成车间南侧
-    "IP-E5": north[11],
-    // 循环水站北侧
-    "IP-B1": south[0],
-    // 2 号门
-    "IP-B3": south[5]
-    // 氧化一线北侧阀门
-  };
   var stationA = planCoord(541, 628);
   var southDock = planCoord(1204, 1293, RACK_HEIGHT);
   var patrolPath = (route, current) => ({
@@ -16908,7 +17041,7 @@ void main() {
   });
   var northPatrol = patrolPath(north, 3);
   var southPatrol = patrolPath(south, 6);
-  var rackPatrol = patrolPath(rail, 2);
+  var rackPatrol = patrolPath(rail, rail.length - 1);
   var guardArea = (x0, y0, x1, y1) => [
     planCoord(x0, y0),
     planCoord(x1, y0),
@@ -16922,26 +17055,68 @@ void main() {
     inspectionChecks: [
       { id: "C-01", scheduleId: "P-01", name: "\u5145\u7535\u7AD9\u5916\u89C2", target: "D-01", due: "07:15", attempts: [{ time: "07:14", outcome: "valid", evidence: "EV-01" }] },
       { id: "C-02", scheduleId: "P-01", name: "\u5145\u7535\u7AD9\u7535\u538B", target: "D-01", due: "07:30", attempts: [{ time: "07:28", outcome: "valid", evidence: "EV-02" }] },
-      { id: "C-03", scheduleId: "P-05", name: "\u7BA1\u5ECA\u5165\u53E3\u5916\u89C2", target: "T-03", due: "08:35", attempts: [{ time: "08:30", outcome: "valid", evidence: "EV-03" }] },
-      { id: "C-04", scheduleId: "P-05", name: "\u7BA1\u5ECA\u6CD5\u5170\u6C14\u4F53\u68C0\u6D4B", target: "A-05", due: "08:40", attempts: [{ time: "08:32", outcome: "valid", evidence: "EV-04" }] },
-      { id: "C-05", scheduleId: "P-05", name: "\u4E2D\u6BB5\u7ACB\u67F1\u5916\u89C2", target: "T-03", due: "08:50", attempts: [{ time: "08:48", outcome: "valid", evidence: "EV-05" }] },
+      { id: "C-03", pointId: "IP-074", scheduleId: "P-05", name: "\u7BA1\u5ECA\u5165\u53E3\u5916\u89C2", target: "T-03", due: "08:35", attempts: [{ time: "08:30", outcome: "valid", evidence: "EV-03" }] },
+      { id: "C-04", pointId: "IP-075", scheduleId: "P-05", name: "\u7BA1\u5ECA\u6CD5\u5170\u6C14\u4F53\u68C0\u6D4B", target: "A-05", due: "08:40", attempts: [{ time: "08:32", outcome: "valid", evidence: "EV-04" }] },
+      { id: "C-05", pointId: "IP-076", scheduleId: "P-05", name: "\u4E2D\u6BB5\u7ACB\u67F1\u5916\u89C2", target: "T-03", due: "08:50", attempts: [{ time: "08:48", outcome: "valid", evidence: "EV-05" }] },
       { id: "C-06", scheduleId: "P-03", name: "\u4E3B\u95E8\u4EBA\u5458\u9632\u62A4", pointId: "IP-B1", target: "A-06", due: "09:05", attempts: [{ time: "09:03", outcome: "valid", evidence: "EV-06" }] },
       { id: "C-07", scheduleId: "P-03", name: "\u4E3B\u95E8\u901A\u9053\u5360\u7528", target: "IP-B1", due: "09:10", attempts: [] },
       { id: "C-08", scheduleId: "P-03", name: "\u6362\u70ED\u9600\u6CD5\u5170\u6D4B\u6E29", pointId: "IP-B3", target: "A-02", due: "09:20", attempts: [{ time: "09:15", outcome: "valid", evidence: "EV-08" }] },
-      { id: "C-09", scheduleId: "P-02", name: "\u52A8\u529B\u7AD9\u95E8\u7981", target: "T-01", due: "09:55", attempts: [{ time: "09:50", outcome: "valid", evidence: "EV-09" }] },
-      { id: "C-10", scheduleId: "P-02", name: "\u914D\u7535\u67DC\u63A5\u5934\u6D4B\u6E29", target: "A-04", due: "10:20", attempts: [{ time: "10:15", outcome: "valid", evidence: "EV-10" }] },
-      { id: "C-11", scheduleId: "P-05", name: "\u51B7\u5A92\u7BA1\u7EBF\u538B\u529B\u8868", target: "A-03", due: "10:30", attempts: [{ time: "10:25", outcome: "blocked", reason: "\u955C\u5934\u5931\u7126\uFF0C\u65E0\u6CD5\u8BFB\u6570" }] },
+      { id: "C-09", pointId: "IP-001", scheduleId: "P-02", name: "\u52A8\u529B\u7AD9\u95E8\u7981", target: "T-01", due: "09:55", attempts: [{ time: "09:50", outcome: "valid", evidence: "EV-09" }] },
+      { id: "C-10", pointId: "IP-004", scheduleId: "P-02", name: "\u914D\u7535\u67DC\u63A5\u5934\u6D4B\u6E29", target: "A-04", due: "10:20", attempts: [{ time: "10:15", outcome: "valid", evidence: "EV-10" }] },
+      { id: "C-11", pointId: "IP-078", scheduleId: "P-05", name: "\u51B7\u5A92\u7BA1\u7EBF\u538B\u529B\u8868", target: "A-03", due: "10:30", attempts: [{ time: "10:25", outcome: "blocked", reason: "\u955C\u5934\u5931\u7126\uFF0C\u65E0\u6CD5\u8BFB\u6570" }] },
       { id: "C-12", scheduleId: "P-02", name: "\u51B7\u51DD\u673A\u7EC4\u8F74\u627F\u542C\u8BCA", pointId: "IP-E3", target: "A-01", due: "10:35", attempts: [{ time: "10:32", outcome: "valid", evidence: "EV-12" }] },
       { id: "C-13", scheduleId: "P-02", name: "\u51B7\u51DD\u5854\u5916\u89C2", target: "IP-E5", due: "10:55", attempts: [] }
     ],
+    // Each entry describes the route, the subdivisions between successive bends,
+    // and the objects specific to known stops. The hanging rail retains its height.
+    stopPlans: {
+      "T-01": {
+        line: north,
+        intervals: [3, 4, 2, 2, [0.2, 0.4, 0.6, 0.8], 1, 4, 6, 6, [0.45], 4],
+        area: "E",
+        name: "\u5317\u7EBF",
+        objects: [["\u914D\u7535\u67DC\u63A5\u5934", "\u6D4B\u6E29"], ["\u7535\u673A\u8F74\u627F", "\u542C\u8BCA"], ["\u51FA\u53E3\u538B\u529B\u8868", "\u8BFB\u6570"]],
+        anchors: {
+          1: ["IP-001", "\u52A8\u529B\u7AD9\u95E8\u7981", [["\u95E8\u7981", "\u72B6\u6001\u8BC6\u522B"]]],
+          4: ["IP-004", "E \u533A\u914D\u7535\u67DC", [["A \u76F8\u63A5\u5934", "\u6D4B\u6E29"], ["\u5F00\u5173\u6307\u793A\u706F", "\u72B6\u6001\u8BC6\u522B"]]],
+          8: ["IP-E3", "E \u533A 3 \u53F7\u673A\u7EC4", [["\u51B7\u51DD\u673A\u7EC4\u8F74\u627F", "\u542C\u8BCA"], ["\u51B7\u5A92\u51FA\u53E3\u538B\u529B\u8868", "\u8BFB\u6570"], ["\u7535\u673A\u5916\u58F3", "\u6D4B\u6E29"]]],
+          12: ["IP-012", "\u53D8\u538B\u5668", [["\u5957\u7BA1\u63A5\u5934", "\u6D4B\u6E29"], ["\u6CB9\u4F4D\u8BA1", "\u8BFB\u6570"]]],
+          38: ["IP-E5", "E \u533A 5 \u53F7\u51B7\u51DD\u5854", [["\u51B7\u51DD\u5854\u5854\u4F53", "\u5916\u89C2\u68C0\u67E5"], ["\u98CE\u673A\u8F74\u627F", "\u542C\u8BCA"]]]
+        }
+      },
+      "T-02": {
+        line: south,
+        intervals: [3, 5, 4, 4, 2, 2, 1, 3, 2, 3, 3, 2],
+        area: "B",
+        name: "\u5357\u7EBF",
+        objects: [["\u6D88\u9632\u901A\u9053", "\u5360\u7528\u8BC6\u522B"], ["\u9600\u95E8\u6CD5\u5170", "\u6D4B\u6E29"], ["\u56F4\u680F", "\u5916\u89C2\u68C0\u67E5"]],
+        anchors: {
+          1: ["IP-B1", "B \u533A\u4E3B\u95E8\u5165\u95F8\u70B9", [["\u5165\u573A\u4EBA\u5458", "\u5B89\u5168\u5E3D\u8BC6\u522B"], ["\u4E3B\u95E8\u901A\u9053", "\u5360\u7528\u8BC6\u522B"]]],
+          19: ["IP-B3", "B \u533A\u6362\u70ED\u9600", [["\u6362\u70ED\u9600\u6CD5\u5170", "\u6D4B\u6E29"], ["\u9600\u4F4D\u6307\u793A\u5668", "\u8BFB\u6570"]]],
+          35: ["IP-073", "\u5357\u7EBF\u51FA\u5165\u53E3", [["\u51FA\u53E3\u901A\u9053", "\u5360\u7528\u8BC6\u522B"]]]
+        }
+      },
+      "T-03": {
+        line: [rail[0], planCoord(1595, 378, RACK_HEIGHT), ...rail.slice(1)],
+        intervals: [1, 1, 2, [0.21, 1], 5, 4, 4, 4, 3],
+        area: "B",
+        name: "\u7BA1\u5ECA",
+        objects: [["\u7BA1\u9053\u652F\u67B6", "\u5916\u89C2\u68C0\u67E5"], ["\u6CD5\u5170\u5BC6\u5C01\u9762", "\u6C14\u4F53\u68C0\u6D4B"], ["\u7BA1\u7EBF\u6E29\u5EA6\u8BA1", "\u8BFB\u6570"]],
+        anchors: {
+          1: ["IP-074", "\u7BA1\u5ECA\u5165\u53E3", [["\u5165\u53E3\u7BA1\u67B6", "\u5916\u89C2\u68C0\u67E5"]]],
+          2: ["IP-075", "\u7BA1\u5ECA 1 \u53F7\u6CD5\u5170", [["1 \u53F7\u6CD5\u5170", "\u6C14\u4F53\u68C0\u6D4B"], ["\u8FDE\u63A5\u87BA\u6813", "\u5916\u89C2\u68C0\u67E5"]]],
+          3: ["IP-076", "\u4E2D\u6BB5\u7ACB\u67F1", [["\u7ACB\u67F1", "\u5916\u89C2\u68C0\u67E5"]]],
+          5: ["IP-078", "\u7BA1\u5ECA\u51B7\u5A92\u7BA1\u7EBF", [["\u51B7\u5A92\u7BA1\u7EBF\u538B\u529B\u8868", "\u8BFB\u6570"], ["\u51B7\u5A92\u9600\u4F53", "\u6D4B\u6E29"]]],
+          7: ["IP-080", "\u7BA1\u5ECA\u51FA\u53E3", [["\u7BA1\u5ECA\u652F\u67B6", "\u5916\u89C2\u68C0\u67E5"]]],
+          27: ["IP-100", "\u4E1C\u4FA7\u5E73\u53F0", [["\u5E73\u53F0\u62A4\u680F", "\u5916\u89C2\u68C0\u67E5"], ["\u4E1C\u6BB5\u914D\u7535\u7BB1", "\u6D4B\u6E29"]]]
+        }
+      }
+    },
     taskHierarchy: {
       "T-01": {
         inspectionPoints: [
           {
             id: "IP-E3",
-            name: "E \u533A 3 \u53F7\u673A\u7EC4",
-            status: "danger",
-            progress: "68%",
             monitorPoints: [
               {
                 id: "MP-E3-ENV",
@@ -16960,9 +17135,6 @@ void main() {
           },
           {
             id: "IP-E5",
-            name: "E \u533A 5 \u53F7\u51B7\u51DD\u5854",
-            status: "pending",
-            progress: "0%",
             monitorPoints: [
               {
                 id: "MP-E5-ENV",
@@ -16985,9 +17157,6 @@ void main() {
         inspectionPoints: [
           {
             id: "IP-B1",
-            name: "B \u533A\u4E3B\u95E8\u5165\u95F8\u70B9",
-            status: "warn",
-            progress: "60%",
             monitorPoints: [
               {
                 id: "MP-B1-ENV",
@@ -17006,9 +17175,6 @@ void main() {
           },
           {
             id: "IP-B3",
-            name: "B \u533A\u6362\u70ED\u9600",
-            status: "warn",
-            progress: "55%",
             monitorPoints: [
               {
                 id: "MP-B3-ENV",
@@ -17056,7 +17222,7 @@ void main() {
         executions: [],
         pointId: "IP-E5",
         state: "pending",
-        robotId: "R-11",
+        robotId: "R-07",
         window: "14:00\u201316:00",
         scheduled: true,
         guardZone: guardArea(1242, 834, 1465, 1010)
@@ -17076,20 +17242,22 @@ void main() {
         guardZone: guardArea(680, 1450, 796, 1551)
       }
     ],
+    chargingSchedules: [
+      { robotId: "R-07", dockId: "D-01", window: "11:15\u201312:45" },
+      { robotId: "R-12", dockId: "D-03", window: "07:00\u201308:30" },
+      { robotId: "R-12", dockId: "D-03", window: "14:00\u201315:30" }
+    ],
     patrolSchedules: [
-      { id: "P-01", type: "\u56DB\u8F6E", state: "completed", name: "A\u533A\u6668\u95F4\u4F8B\u884C\u5DE1\u68C0", robotId: "R-11", window: "07:00\u201307:40" },
+      { id: "P-01", type: "\u56DB\u8F6E", state: "completed", name: "A \u533A\u6668\u95F4\u4F8B\u884C\u5DE1\u68C0", robotId: "R-07", window: "07:00\u201307:40" },
       { id: "P-02", type: "\u56DB\u8F6E", state: "running", name: "\u52A8\u529B\u7AD9\u623F\u7EFC\u5408\u7279\u5DE1", robotId: "R-07", taskId: "T-01", window: "09:10\u201311:00" },
       { id: "P-03", type: "\u56DB\u8F6E", state: "running", name: "\u4E3B\u5E72\u9053\u4F8B\u884C\u5B89\u9632\u62A4\u536B", robotId: "R-12", taskId: "T-02", window: "09:00\u201311:30" },
-      { id: "P-04", type: "\u56DB\u8F6E", state: "pending", name: "C\u533A\u4ED3\u50A8\u4F8B\u884C\u5DE1\u68C0", robotId: "R-11", window: "12:00\u201313:30" },
-      { id: "P-05", type: "\u6302\u8F68", state: "running", name: "B\u533A\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0", robotId: "R-02", taskId: "T-03", window: "08:30\u201311:00" },
+      { id: "P-04", type: "\u56DB\u8F6E", state: "pending", name: "C \u533A\u4ED3\u50A8\u4F8B\u884C\u5DE1\u68C0", robotId: "R-12", window: "12:00\u201313:30" },
+      { id: "P-05", type: "\u6302\u8F68", state: "completed", name: "B \u533A\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0", robotId: "R-02", taskId: "T-03", window: "08:30\u201310:35" },
       { id: "P-06", type: "\u6302\u8F68", state: "pending", name: "\u6DB2\u6C28\u7F50\u533A\u6302\u8F68\u5DE1\u68C0", robotId: null, window: "15:30\u201317:00" }
     ],
     robots: [
-      { id: "R-07", online: true, dispatchable: false, dayKm: 37, status: "safe", label: "\u6267\u884C\u4E2D", task: "E\u533A|\u52A8\u529B\u7AD9\u623F\u7279\u5DE1", battery: 82, coords: northPatrol.robotCoords, taskId: "T-01", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u9632\u7206\u5DE1\u68C0\u673A\u5668\u4EBA" },
-      { id: "R-12", online: true, dispatchable: false, dayKm: 31, status: "safe", label: "\u6267\u884C\u4E2D", task: "B\u533A|\u4F8B\u884C\u5B89\u9632", battery: 65, coords: southPatrol.robotCoords, taskId: "T-02", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u5B89\u9632\u5DE1\u68C0\u673A\u5668\u4EBA" },
-      { id: "R-02", online: true, dispatchable: false, dayKm: 24, status: "safe", label: "\u6267\u884C\u4E2D", task: "B\u533A|\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0", battery: 63, coords: rackPatrol.robotCoords, taskId: "T-03", robotType: "\u6302\u8F68", model: "\u8F68\u884C\u5F0F\u5DE1\u68C0\u673A\u5668\u4EBA" },
-      { id: "R-11", online: true, dispatchable: false, dayKm: 12, status: "charging", label: "\u5145\u7535\u4E2D", task: "A \u533A\u5145\u6362\u7AD9\u8865\u80FD", battery: 78, coords: stationA, taskId: null, robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u9632\u7206\u5DE1\u68C0\u673A\u5668\u4EBA" },
-      { id: "R-05", online: true, dispatchable: false, dayKm: 0, status: "danger", label: "\u6545\u969C", task: "\u5E95\u76D8\u9A71\u52A8\u8131\u673A", battery: 45, coords: southDock, taskId: null, robotType: "\u6302\u8F68", model: "\u8F68\u884C\u5F0F\u5DE1\u68C0\u673A\u5668\u4EBA" }
+      { id: "R-07", online: true, dispatchable: false, dayKm: 37, status: "safe", label: "\u6267\u884C\u4E2D", task: "E \u533A|\u52A8\u529B\u7AD9\u623F\u7279\u5DE1", battery: 82, coords: northPatrol.robotCoords, taskId: "T-01", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u9632\u7206\u5DE1\u68C0\u673A\u5668\u4EBA" },
+      { id: "R-12", online: true, dispatchable: false, dayKm: 31, status: "safe", label: "\u6267\u884C\u4E2D", task: "B \u533A|\u4F8B\u884C\u5B89\u9632", battery: 65, coords: southPatrol.robotCoords, taskId: "T-02", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u5B89\u9632\u5DE1\u68C0\u673A\u5668\u4EBA" }
     ],
     tasks: {
       "T-01": {
@@ -17099,16 +17267,14 @@ void main() {
         state: "running",
         driveType: "\u56DB\u8F6E",
         type: "\u4F8B\u884C\u9632\u7206",
-        region: "E\u533A",
+        region: "E \u533A",
         stage: "\u524D\u5F80\u53D8\u538B\u5668",
         cov: "85%",
         inspected: 142,
         anomaly: 1,
         highRisk: 0,
         review: 2,
-        prog: "33%",
         eta: "14m",
-        bar: "33%",
         ...northPatrol,
         aimSafe: true,
         targetLabel: "2#\u9AD8\u538B\u673A\u7EC4",
@@ -17119,9 +17285,9 @@ void main() {
           nodes: [
             { time: "09:50", name: "\u95E8\u7981", res: "\u2713", status: "safe", pos: "15%", coords: north[0] },
             { time: "10:15", name: "\u914D\u7535", res: "\u63A5\u5934\u6E29\u5347", alertId: "A-04", status: "warn", pos: "35%", coords: north[1] },
-            { time: "10:32", name: "\u673A\u7EC4", res: "\u2716 \u5F02\u54CD", status: "danger", pop: true, pos: "55%", coords: INSPECTION_POINT_COORDS["IP-E3"], alertId: "A-01" },
+            { time: "10:32", name: "\u673A\u7EC4", res: "\u2716 \u5F02\u54CD", status: "danger", pop: true, pos: "55%", coords: north[2], alertId: "A-01" },
             { time: "\u524D\u5F80\u4E2D(ETA 2m)", name: "\u53D8\u538B\u5668", res: "\u5F53\u524D\u76EE\u6807", status: "active", pos: "75%", coords: north[4] },
-            { time: "\u5F85\u5B9A", name: "\u51B7\u51DD\u5854", res: "", status: "future", pos: "95%", coords: INSPECTION_POINT_COORDS["IP-E5"] }
+            { time: "\u5F85\u5B9A", name: "\u51B7\u51DD\u5854", res: "", status: "future", pos: "95%", coords: north[11] }
           ]
         }
       },
@@ -17132,16 +17298,14 @@ void main() {
         state: "running",
         driveType: "\u56DB\u8F6E",
         type: "\u81EA\u4E3B\u5B89\u4FDD",
-        region: "B\u533A",
+        region: "B \u533A",
         stage: "\u5DE1\u822A\u626B\u63CF",
         cov: "42%",
         inspected: 64,
         anomaly: 1,
         highRisk: 1,
         review: 5,
-        prog: "60%",
         eta: "7m",
-        bar: "60%",
         ...southPatrol,
         aimSafe: false,
         targetLabel: "\u76EE\u6807\u4E22\u5931",
@@ -17150,8 +17314,8 @@ void main() {
         timeline: {
           title: "\u5F53\u524D\u6267\u884C\uFF1A\u4E3B\u5E72\u9053\u4F8B\u884C\u5B89\u9632\u62A4\u536B (R-12)",
           nodes: [
-            { time: "09:00", name: "\u5165\u53E3", res: "\u6F0F\u68C0 1 \u9879", status: "warn", pos: "25%", coords: INSPECTION_POINT_COORDS["IP-B1"] },
-            { time: "09:15", name: "\u6362\u70ED\u9600", res: "\u9AD8\u6E29\u8B66\u793A", status: "warn", pos: "55%", coords: INSPECTION_POINT_COORDS["IP-B3"], alertId: "A-02" },
+            { time: "09:00", name: "\u5165\u53E3", res: "\u6F0F\u68C0 1 \u9879", status: "warn", pos: "25%", coords: south[0] },
+            { time: "09:15", name: "\u6362\u70ED\u9600", res: "\u9AD8\u6E29\u8B66\u793A", status: "warn", pos: "55%", coords: south[5], alertId: "A-02" },
             { time: "\u5DE1\u822A\u626B\u63CF", name: "\u51FA\u5165\u53E3", res: "\u524D\u5F80", status: "active", pos: "85%", coords: south[12] }
           ]
         }
@@ -17159,32 +17323,30 @@ void main() {
       "T-03": {
         bot: "R-02",
         bgImg: makeMockImg("Task T-03", "#16222f", "#2b4e5f"),
-        taskName: "B\u533A\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0",
-        state: "running",
+        taskName: "B \u533A\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0",
+        state: "completed",
         driveType: "\u6302\u8F68",
         type: "\u6302\u8F68\u5DE1\u7EBF",
-        region: "B\u533A",
-        stage: "\u7BA1\u5ECA\u5DE1\u7EBF\u4E2D",
-        cov: "42%",
-        inspected: 24,
-        anomaly: 0,
+        region: "B \u533A",
+        stage: "\u5DE1\u7EBF\u7ED3\u675F\uFF0C\u5F85\u590D\u6838",
+        cov: "100%",
+        inspected: 27,
+        anomaly: 1,
         highRisk: 0,
-        review: 0,
-        prog: "42%",
-        eta: "9m",
-        bar: "42%",
+        review: 1,
+        eta: "\u5DF2\u7ED3\u675F",
         ...rackPatrol,
         aimSafe: true,
         targetLabel: "\u7BA1\u5ECA\u4E1C\u6BB5\u914D\u7535\u7BB1",
         eviResult: "\u81EA\u52A8\u8BC6\u522B: \u672A\u89C1\u5F02\u5E38",
         eviClass: "safe-txt",
         timeline: {
-          title: "\u5F53\u524D\u6267\u884C\uFF1AB\u533A\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0 (R-02)",
+          title: "\u5DF2\u5B8C\u6210\uFF1AB \u533A\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0\uFF08R-02\uFF09",
           nodes: [
             { time: "08:30", name: "\u7BA1\u5ECA\u5165\u53E3", res: "\u2713", status: "safe", pos: "15%", coords: rail[0] },
             { time: "08:48", name: "\u4E2D\u6BB5\u7ACB\u67F1", res: "\u2713", status: "safe", pos: "40%", coords: rail[1] },
-            { time: "\u8FDB\u884C\u4E2D", name: "\u7BA1\u5ECA\u51FA\u53E3", res: "\u5F53\u524D\u76EE\u6807", status: "active", pos: "66%", coords: rail[3] },
-            { time: "\u5F85\u5B9A", name: "\u4E1C\u4FA7\u5E73\u53F0", res: "", status: "future", pos: "92%", coords: rail[8] }
+            { time: "10:25", name: "\u51B7\u5A92\u538B\u529B\u8868", res: "\u5931\u7126\u5F85\u590D\u6838", status: "warn", pos: "66%", coords: rail[2], alertId: "A-03" },
+            { time: "10:35", name: "\u4E1C\u4FA7\u5E73\u53F0", res: "\u5DF2\u5230\u8FBE", status: "safe", pos: "92%", coords: rail[8] }
           ]
         }
       }
@@ -17200,7 +17362,7 @@ void main() {
         device: "2 \u53F7\u51B7\u51DD\u673A\u7EC4",
         loc: "E \u533A 3 \u53F7\u70B9",
         defect: "\u51B7\u51DD\u673A\u7EC4\u8F74\u627F\u5F02\u54CD",
-        coords: INSPECTION_POINT_COORDS["IP-E3"],
+        pointId: "IP-E3",
         owner: "\u8BBE\u5907\u503C\u73ED\u7EC4",
         next: "\u73B0\u573A\u6838\u5B9E\u8F74\u627F\u5F02\u54CD",
         eviResult: "\u58F0\u8C31\u51FA\u73B0 800 Hz \u5CF0\u503C",
@@ -17218,7 +17380,7 @@ void main() {
         device: "B \u533A\u6362\u70ED\u9600",
         loc: "\u4E3B\u7BA1\u5ECA\u524D\u7AEF",
         defect: "\u6CD5\u5170\u9762\u6E29\u5EA6\u5347\u81F3 85 \u2103",
-        coords: INSPECTION_POINT_COORDS["IP-B3"],
+        pointId: "IP-B3",
         owner: "\u68C0\u4FEE\u73ED",
         next: "\u590D\u6D4B\u5E76\u56DE\u4F20\u7ED3\u679C",
         eviResult: "\u6CD5\u5170\u9762\u6E29\u5EA6\u6BD4\u4E0A\u6B21\u5347\u9AD8 7 \u2103",
@@ -17237,7 +17399,7 @@ void main() {
         device: "B \u533A\u51B7\u5A92\u7BA1\u7EBF",
         loc: "\u7BA1\u5ECA\u538B\u529B\u8868",
         defect: "\u538B\u529B\u8868\u8BFB\u6570\u5931\u8D25",
-        coords: rail[2],
+        pointId: "IP-078",
         owner: "\u5DE1\u68C0\u73ED",
         next: "\u91CD\u65B0\u5BF9\u7126\u5E76\u8865\u68C0",
         eviResult: "\u955C\u5934\u5931\u7126\uFF0C\u65E0\u6CD5\u8BFB\u6570\uFF0C\u538B\u529B\u53D8\u5316\u672A\u77E5",
@@ -17254,7 +17416,7 @@ void main() {
         device: "E \u533A\u914D\u7535\u67DC",
         loc: "2 \u53F7\u67DC",
         defect: "A \u76F8\u63A5\u5934\u6E29\u5EA6\u5347\u81F3 76 \u2103",
-        coords: north[1],
+        pointId: "IP-004",
         owner: "\u7535\u6C14\u73ED",
         next: "\u590D\u6D4B\u63A5\u5934\u6E29\u5EA6",
         eviResult: "\u7EA2\u5916\u6D4B\u6E29\u6BD4\u4E0A\u6B21\u5347\u9AD8 8 \u2103",
@@ -17273,7 +17435,7 @@ void main() {
         device: "B \u533A\u7BA1\u5ECA",
         loc: "1 \u53F7\u6CD5\u5170",
         defect: "\u7532\u70F7\u6D53\u5EA6 18% LEL",
-        coords: planCoord(1595, 378, RACK_HEIGHT),
+        pointId: "IP-075",
         owner: "\u5B89\u5168\u503C\u73ED\u7EC4",
         next: "\u6838\u5BF9\u6C14\u4F53\u76D1\u6D4B\u8BB0\u5F55",
         eviResult: "\u7532\u70F7\u68C0\u6D4B\u8BB0\u5F55\u4E3A 18% LEL",
@@ -17291,27 +17453,43 @@ void main() {
         device: "B \u533A\u4E3B\u95E8",
         loc: "2 \u53F7\u95E8\u7981",
         defect: "\u672A\u8BC6\u522B\u5230\u5B89\u5168\u5E3D",
-        coords: INSPECTION_POINT_COORDS["IP-B1"],
+        pointId: "IP-B1",
         owner: "\u5B89\u4FDD\u73ED",
         next: "\u6838\u5BF9\u5165\u573A\u5F71\u50CF",
         eviResult: "\u753B\u9762\u4E2D\u672A\u8BC6\u522B\u5230\u5B89\u5168\u5E3D",
         lastTime: "\u6628\u65E5 08:00",
         lastResult: "\u4F69\u6234\u6B63\u5E38",
         bgImg: "safety-dashboard/assets/inspection-road.png"
+      },
+      {
+        id: "A-07",
+        time: "10:37",
+        level: "warn",
+        state: "\u5F85\u590D\u6838",
+        source: "\u8BBE\u5907\u76D1\u6D4B",
+        apId: "AP-C3",
+        device: "\u4ED3\u50A8 AP",
+        loc: "C \u533A",
+        defect: "\u4ED3\u50A8 AP \u79BB\u7EBF",
+        owner: "\u7F51\u7EDC\u503C\u73ED\u7EC4",
+        next: "\u68C0\u67E5\u4F9B\u7535\u4E0E\u901A\u4FE1\u94FE\u8DEF",
+        eviResult: "\u8BBE\u5907\u79BB\u7EBF\uFF0C\u672A\u6536\u5230\u5FC3\u8DF3",
+        lastTime: "10:36",
+        lastResult: "\u5728\u7EBF"
       }
     ],
     docks: [
-      { id: "D-01", name: "A\u533A-\u4E3B\u5E72\u9053\u5145\u7535\u7AD9", status: "charging", bot: "R-11", lastRobot: "R-07", voltage: "398V", totalCharges: 18, fullNotLeave: 1, queueCount: 2, facadeImg: makeMockImg("A\u533A\u4E3B\u5E72\u9053\u5145\u7535\u7AD9\u95E8\u9762", "#112437", "#294c73"), coords: stationA },
-      { id: "D-02", name: "C\u533A-\u4ED3\u5E93\u5907\u7528\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-02", voltage: "401V", totalCharges: 12, fullNotLeave: 2, queueCount: 0, facadeImg: makeMockImg("C\u533A\u4ED3\u5E93\u5907\u7528\u7AD9\u95E8\u9762", "#1a2b2c", "#2f6164"), coords: planCoord(752, 186) },
-      { id: "D-03", name: "B\u533A-\u5DE1\u68C0\u5165\u53E3\u5145\u7535\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-12", voltage: "396V", totalCharges: 16, fullNotLeave: 1, queueCount: 1, facadeImg: makeMockImg("B\u533A\u5165\u53E3\u5145\u7535\u7AD9\u95E8\u9762", "#2c1d1d", "#654037"), coords: planCoord(752, 848) },
-      { id: "D-04", name: "E\u533A-\u52A8\u529B\u7AD9\u623F\u5145\u7535\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-11", voltage: "400V", totalCharges: 21, fullNotLeave: 3, queueCount: 0, facadeImg: makeMockImg("E\u533A\u52A8\u529B\u7AD9\u623F\u5145\u7535\u7AD9\u95E8\u9762", "#241f33", "#4a3f71"), coords: planCoord(1222, 933) },
-      { id: "D-05", name: "\u5317\u4FA7-\u4E34\u505C\u8865\u80FD\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-05", voltage: "399V", totalCharges: 9, fullNotLeave: 1, queueCount: 1, facadeImg: makeMockImg("\u5317\u4FA7\u4E34\u505C\u8865\u80FD\u7AD9\u95E8\u9762", "#233021", "#496b44"), coords: planCoord(2109, 182) },
-      { id: "D-06", name: "\u5357\u4FA7-\u5907\u7528\u5145\u7535\u7AD9", status: "charging", bot: "R-05", lastRobot: "R-03", voltage: "397V", totalCharges: 14, fullNotLeave: 2, queueCount: 2, facadeImg: makeMockImg("\u5357\u4FA7\u5907\u7528\u5145\u7535\u7AD9\u95E8\u9762", "#2c2222", "#634646"), coords: southDock }
+      { id: "D-01", name: "A \u533A-\u4E3B\u5E72\u9053\u5145\u7535\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-07", voltage: "398V", totalCharges: 18, fullNotLeave: 0, queueCount: 0, facadeImg: makeMockImg("A \u533A\u4E3B\u5E72\u9053\u5145\u7535\u7AD9\u95E8\u9762", "#112437", "#294c73"), coords: stationA },
+      { id: "D-02", name: "C \u533A-\u4ED3\u5E93\u5907\u7528\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-02", voltage: "401V", totalCharges: 12, fullNotLeave: 0, queueCount: 0, facadeImg: makeMockImg("C \u533A\u4ED3\u5E93\u5907\u7528\u7AD9\u95E8\u9762", "#1a2b2c", "#2f6164"), coords: planCoord(752, 186) },
+      { id: "D-03", name: "B \u533A-\u5DE1\u68C0\u5165\u53E3\u5145\u7535\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-12", voltage: "396V", totalCharges: 16, fullNotLeave: 0, queueCount: 0, facadeImg: makeMockImg("B \u533A\u5165\u53E3\u5145\u7535\u7AD9\u95E8\u9762", "#2c1d1d", "#654037"), coords: planCoord(752, 848) },
+      { id: "D-04", name: "E \u533A-\u52A8\u529B\u7AD9\u623F\u5145\u7535\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-07", voltage: "400V", totalCharges: 21, fullNotLeave: 0, queueCount: 0, facadeImg: makeMockImg("E \u533A\u52A8\u529B\u7AD9\u623F\u5145\u7535\u7AD9\u95E8\u9762", "#241f33", "#4a3f71"), coords: planCoord(1222, 933) },
+      { id: "D-05", name: "\u5317\u4FA7-\u4E34\u505C\u8865\u80FD\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-12", voltage: "399V", totalCharges: 9, fullNotLeave: 0, queueCount: 0, facadeImg: makeMockImg("\u5317\u4FA7\u4E34\u505C\u8865\u80FD\u7AD9\u95E8\u9762", "#233021", "#496b44"), coords: planCoord(2109, 182) },
+      { id: "D-06", name: "\u5357\u4FA7-\u5907\u7528\u5145\u7535\u7AD9", status: "safe", bot: "\u7A7A\u95F2", lastRobot: "R-02", voltage: "397V", totalCharges: 14, fullNotLeave: 0, queueCount: 0, facadeImg: makeMockImg("\u5357\u4FA7\u5907\u7528\u5145\u7535\u7AD9\u95E8\u9762", "#2c2222", "#634646"), coords: southDock }
     ],
     apDevices: [
-      { id: "AP-A1", name: "A\u533A-\u5165\u53E3AP", area: "A", status: "safe", signal: "-51dBm", channel: "CH-6", band: "2.4GHz", users: 8, uptime: "17\u5929", coords: planCoord(252, 835) },
-      { id: "AP-B2", name: "B\u533A-\u5ECA\u9053AP", area: "B", status: "safe", signal: "-58dBm", channel: "CH-40", band: "5GHz", users: 5, uptime: "31\u5929", coords: planCoord(560, 907, RACK_HEIGHT) },
-      { id: "AP-C3", name: "C\u533A-\u4ED3\u50A8AP", area: "C", status: "danger", signal: "-87dBm", channel: "CH-149", band: "5GHz", users: 1, uptime: "\u79BB\u7EBF 18m", coords: planCoord(2127, 1233) }
+      { id: "AP-A1", name: "A \u533A-\u5165\u53E3AP", area: "A", status: "safe", signal: "-51dBm", channel: "CH-6", band: "2.4GHz", users: 8, uptime: "17\u5929", coords: planCoord(252, 835) },
+      { id: "AP-B2", name: "B \u533A-\u5ECA\u9053AP", area: "B", status: "safe", signal: "-58dBm", channel: "CH-40", band: "5GHz", users: 5, uptime: "31\u5929", coords: planCoord(560, 907, RACK_HEIGHT) },
+      { id: "AP-C3", name: "C \u533A-\u4ED3\u50A8AP", area: "C", status: "danger", signal: "-87dBm", channel: "CH-149", band: "5GHz", users: 1, uptime: "\u79BB\u7EBF 18m", coords: planCoord(2127, 1233) }
     ],
     businessOntology: {
       // 默认工厂：大为制氨（不在界面显示厂名）；以下为演示配置。
@@ -17343,15 +17521,49 @@ void main() {
       ]
     }
   };
-  var getInspectionPointIdByCoords = (coords) => {
-    if (!Array.isArray(coords) || coords.length < 2) return null;
-    const [lng, lat] = coords.map(Number);
-    const EPS = 2e-4;
-    for (const [id2, c] of Object.entries(INSPECTION_POINT_COORDS)) {
-      if (Math.abs(c[0] - lng) < EPS && Math.abs(c[1] - lat) < EPS) return id2;
+  function buildInspectionPoints(data) {
+    let serial = 0;
+    const coordsById = {};
+    for (const [taskId, plan] of Object.entries(data.stopPlans)) {
+      const task = data.tasks[taskId];
+      const hierarchy = data.taskHierarchy[taskId];
+      const measurements = hierarchy.inspectionPoints;
+      const stops = routeStops(plan.line, plan.intervals);
+      const current = stops.findIndex((coords) => coords.join(",") === task.robotCoords.join(","));
+      hierarchy.inspectionPoints = stops.map((coords, index) => {
+        const number = String(++serial).padStart(3, "0");
+        const order = index + 1;
+        const [id2, name, objects] = plan.anchors[order] || [
+          `IP-${number}`,
+          `${plan.name} ${order} \u53F7\u70B9`,
+          plan.objects.slice(0, 1 + index % plan.objects.length)
+        ];
+        coordsById[id2] = coords;
+        const alert = data.alerts.find((a) => a.pointId === id2 && isOpenAlert(a));
+        const reached = current >= index;
+        return {
+          id: id2,
+          name,
+          order,
+          area: plan.area,
+          parkingId: `PS-${number}`,
+          reached,
+          status: alert?.level || (reached ? "arrived" : "pending"),
+          monitorPoints: measurements.find((item) => item.id === id2)?.monitorPoints || [],
+          objects: objects.map(([name2, method], i) => ({ id: `OBJ-${number}-${i + 1}`, name: name2, method }))
+        };
+      });
+      task.prog = current < 0 ? null : `${Math.round((current + 1) / stops.length * 100)}%`;
+      task.bar = task.prog;
     }
-    return null;
-  };
+    return coordsById;
+  }
+  var INSPECTION_POINT_COORDS = buildInspectionPoints(DATA);
+  for (const alert of DATA.alerts) {
+    if (alert.pointId) alert.coords = INSPECTION_POINT_COORDS[alert.pointId];
+    else if (alert.apId) alert.coords = DATA.apDevices.find((ap2) => ap2.id === alert.apId)?.coords;
+  }
+  var getInspectionPointIdByCoords = (coords) => Object.keys(INSPECTION_POINT_COORDS).find((id2) => INSPECTION_POINT_COORDS[id2].join(",") === coords?.join(","));
   var getTaskPool = () => [
     ...Object.keys(DATA.tasks).map((tk) => ({
       tk,
@@ -17360,8 +17572,8 @@ void main() {
       state: DATA.tasks[tk].state || "running",
       prog: DATA.tasks[tk].prog
     })),
-    { tk: "T-03", name: "A\u533A\u6668\u68C0", bot: "R-03", state: "completed", prog: "100%" },
-    { tk: "T-04", name: "C\u533A\u591C\u95F4\u8986\u76D6", bot: "\u5F85\u8C03\u62E8", state: "pending", prog: "0%" }
+    { tk: "P-01", name: "A \u533A\u6668\u68C0", bot: "R-07", state: "completed", prog: "100%" },
+    { tk: "T-04", name: "C \u533A\u591C\u95F4\u8986\u76D6", bot: "\u5F85\u8C03\u62E8", state: "pending", prog: "0%" }
   ];
   var ensureHierarchySelection = () => {
     const hierarchy = DATA.taskHierarchy[state.currentTaskId];
@@ -17392,7 +17604,7 @@ void main() {
   };
   var withTaskSelection = (taskId, botId) => {
     state.currentTaskId = taskId;
-    if (botId) state.currentRobotId = botId;
+    state.currentRobotId = DATA.robots.find((robot) => robot.id === botId)?.id ?? null;
     ensureHierarchySelection();
   };
   var pad2 = (n) => String(n).padStart(2, "0");
@@ -17408,6 +17620,8 @@ void main() {
   function showTaskPopup(item) {
     const work = item.kind === "work";
     const execution = item.executions?.at(-1);
+    const itemPoints = DATA.taskHierarchy[item.id]?.inspectionPoints || [];
+    const schedule = !work && DATA.patrolSchedules.find((p) => p.taskId === item.id);
     const details = work ? [
       { label: "\u4F5C\u4E1A\u7968\u53F7", value: item.ticketNo },
       { label: "\u4F5C\u4E1A\u533A\u57DF", value: item.areaName },
@@ -17419,11 +17633,12 @@ void main() {
       { label: "\u6267\u884C\u673A\u5668\u4EBA", value: item.robot || "\u5F85\u5206\u914D", target: item.robot },
       ...item.route ? [{ label: "\u8DDF\u968F\u8DEF\u7EBF", value: item.route, target: item.linkedTaskId, wide: true }] : []
     ] : [
-      { label: "\u4EFB\u52A1\u7F16\u53F7", value: item.id },
-      { label: "\u5F53\u524D\u8FDB\u5EA6", value: item.prog || "--", accent: true },
+      { label: "\u5DE1\u68C0\u65F6\u6BB5", value: schedule?.window || "\u672A\u6392\u671F" },
+      { label: "\u5230\u70B9\u8FDB\u5EA6", value: item.prog || "--", accent: true },
       { label: "\u6267\u884C\u9636\u6BB5", value: item.stage },
-      { label: "\u6267\u884C\u673A\u5668\u4EBA", value: item.bot, target: item.bot },
-      ...(DATA.taskHierarchy[item.id]?.inspectionPoints || []).map((p) => ({ label: "\u5DE1\u68C0\u70B9", value: p.name, target: p.id }))
+      { label: "\u6267\u884C\u673A\u5668\u4EBA", value: item.bot, target: item.state === "running" && DATA.robots.find((robot) => robot.id === item.bot)?.id },
+      { label: "\u505C\u8F66\u5DE1\u68C0", value: `${itemPoints.length} \u4E2A\u5DE1\u68C0\u70B9`, directory: true },
+      { label: "\u5DE1\u68C0\u5BF9\u8C61", value: `${itemPoints.reduce((sum, p) => sum + p.objects.length, 0)} \u4E2A` }
     ];
     const el = document.getElementById("map-popup-body");
     if (!el) return;
@@ -17443,13 +17658,25 @@ void main() {
             ${details.map((detail) => `
               <div class="tp-kv${detail.wide ? " is-wide" : ""}${detail.accent ? " is-accent" : ""}">
                 <span class="tp-kv-label">${detail.label}</span>
-                ${detail.target && detail.value ? `<button type="button" class="tp-link" data-target="${detail.target}">${detail.value}<i>\u203A</i></button>` : `<b class="tp-kv-value">${detail.value || "\u672A\u5173\u8054"}</b>`}
+                ${detail.directory ? `<button type="button" class="tp-link" data-directory>${detail.value}<i>\u203A</i></button>` : detail.target && detail.value ? `<button type="button" class="tp-link" data-target="${detail.target}">${detail.value}<i>\u203A</i></button>` : `<b class="tp-kv-value">${detail.value || "\u672A\u5173\u8054"}</b>`}
               </div>`).join("")}
           </div>
           <div class="tp-foot"><span>\u70B9\u51FB\u5E26 \u203A \u7684\u5B57\u6BB5\u53EF\u5B9A\u4F4D</span><span class="tp-foot-id">${item.id}</span></div>
         </div>
       </div>`;
     el.querySelector(".popup-close-btn").onclick = closeMapPopup;
+    el.querySelector("[data-directory]")?.addEventListener("click", () => {
+      showDetail(
+        `${item.name} \xB7 \u5DE1\u68C0\u70B9`,
+        "\u6309\u8DEF\u7EBF\u987A\u5E8F\u5217\u51FA\u505C\u8F66\u4F4D\u7F6E\uFF0C\u70B9\u51FB\u5B9A\u4F4D\u5E76\u67E5\u770B\u5173\u8054\u5BF9\u8C61\u3002\u5230\u70B9\u4E0E\u6709\u6548\u5DE1\u68C0\u5206\u522B\u7EDF\u8BA1\u3002",
+        itemPoints.map((point) => detailRow(
+          `${point.id} \xB7 ${point.name}`,
+          `${point.parkingId} \xB7 ${point.objects.map((obj) => obj.name).join("\u3001")}`,
+          point.reached ? "\u5DF2\u5230\u70B9" : "\u5F85\u5DE1\u68C0",
+          point.id
+        )).join("")
+      );
+    });
     el.querySelectorAll(".tp-link[data-target]").forEach((btn) => {
       btn.onclick = () => locateFeature(btn.dataset.target);
     });
@@ -17457,6 +17684,7 @@ void main() {
     positionPopupAtFeature(item.coords);
   }
   var setFocus = (type, id2) => {
+    if (state.trayOpen) toggleAlerts(false);
     state.autoplayEnabled = false;
     closeMapPopup();
     const context = document.getElementById("top-context");
@@ -17469,7 +17697,7 @@ void main() {
       state.autoRotate = false;
       state.lastClick = { type: null, id: null };
       state.viewMode = "global";
-      context.innerText = "\u5168\u5C40\u573A\u7AD9";
+      context.innerText = toolbar.querySelector("[data-map-mode][aria-pressed=true]").title;
       map.reset();
     } else if (type === "node") {
       const task = DATA.tasks[state.currentTaskId];
@@ -17486,7 +17714,8 @@ void main() {
       const item = siteFeatures().find((feature) => feature.id === id2);
       if (!item || !projectSite(item.coords, false)) return;
       revealFeature(item);
-      map.focus(item.coords, type === "route" ? 1.25 : 1.85);
+      if (type === "route") map.focusRoute(item);
+      else map.focus(item.coords);
       switch (type) {
         case "robot":
           state.currentRobotId = id2;
@@ -17906,14 +18135,15 @@ void main() {
     const headerEl = document.getElementById("tl-header");
     const track = document.getElementById("tl-track");
     if (!headerEl || !track) return;
-    const bot = DATA.robots.find((r) => r.id === t.bot);
+    const bot = t.state === "running" && DATA.robots.find((r) => r.id === t.bot);
     const botStatus = bot && ROBOT_BODY_STATE[robotState(bot)];
     const botStatusColor = { safe: "safe-txt", warn: "warn-txt", danger: "danger-txt", charging: "dim" };
-    const activeNode = t.timeline.nodes.find((n) => n.status === "active") || t.timeline.nodes[0];
+    const completed = t.state === "completed";
+    const activeNode = completed ? t.timeline.nodes.at(-1) : t.timeline.nodes.find((n) => n.status === "active") || t.timeline.nodes[0];
     const unresolved = DATA.alerts.filter((alert) => alert.taskId === state.currentTaskId && isOpenAlert(alert));
     const postActionText = `<span class="${unresolved.length ? "warn-txt" : "dim"}">\u672A\u95ED\u73AF\u544A\u8B66 ${unresolved.length} \u8D77</span>`;
     headerEl.innerHTML = `
-        <div id="tl-focus-pivot" style="display:flex; justify-content:space-between; width:100%; cursor:pointer; align-items:center;" data-coords="${activeNode.coords.join(",")}">
+        <div id="tl-focus-pivot" style="display:flex; justify-content:space-between; width:100%; cursor:${bot ? "pointer" : "default"}; align-items:center;" data-coords="${activeNode.coords.join(",")}">
             <div style="display:flex; align-items:center; gap:16px;">
                 <div style="display:flex; flex-direction:column;">
                     <span style="font-weight:bold;">${t.timeline.title}</span>
@@ -17927,7 +18157,7 @@ void main() {
                 </div>
             </div>
             <div style="display:flex; align-items:center; gap:20px; font-size:11px;">
-                <span>\u76EE\u6807\uFF1A<span style="color:var(--accent-titan)">${activeNode.name}</span></span>
+                <span>${completed ? "\u7EC8\u70B9" : "\u76EE\u6807"}\uFF1A<span style="color:var(--accent-titan)">${activeNode.name}</span></span>
                 ${postActionText}
             </div>
         </div>
@@ -17972,7 +18202,7 @@ void main() {
     if (bot && activeNode?.pos) {
       const robotPosHtml = `
             <div class="tl-robot-pos" style="left:${activeNode.pos}" data-bot-id="${bot.id}" title="\u70B9\u51FB\u67E5\u770B ${bot.id} \u72B6\u6001">
-                <span class="tl-robot-icon">\u{1F916}</span>
+                <img class="tl-robot-icon" src="safety-dashboard/assets/patrol-car.svg" width="19" height="17" alt="">
                 <span class="tl-robot-id">${bot.id}</span>
             </div>
         `;
@@ -17994,14 +18224,14 @@ void main() {
     });
   };
   var siteFeatures = () => getSiteFeatures(DATA, INSPECTION_POINT_COORDS);
-  var updateMapLayers = () => map.update(siteFeatures(), state.mapUi, state.lastClick.id, state.lastClick.waypoint);
-  var classifyRiskCategory = (alert) => {
-    if (alert.category) return alert.category;
-    const text = `${alert?.defect || ""}${alert?.loc || ""}${alert?.device || ""}`;
-    if (/红外|热|温|测温/.test(text)) return "infrared";
-    if (/气|甲烷|硫化氢|co|voc|压力/.test(text.toLowerCase())) return "gas";
-    if (/行为|闯入|门禁/.test(text)) return "safeBehavior";
-    return "device";
+  var updateMapLayers = () => {
+    const features = siteFeatures();
+    const visible = visibleFeatures(features, state.mapUi);
+    const route = state.lastClick.type === "route" && state.lastClick.id;
+    const points = visible.filter((item) => item.kind === "point" && (!route || item.taskId === route));
+    const count = document.getElementById("map-counts");
+    count.textContent = getLayers(state.mapUi).points ? `${points.length} \u4E2A\u5DE1\u68C0\u70B9 \xB7 ${points.reduce((sum, p) => sum + p.objects.length, 0)} \u4E2A\u5DE1\u68C0\u5BF9\u8C61` : state.mapUi.mode === "work" ? `${visible.filter((f) => f.kind === "work").length} \u9879\u4F5C\u4E1A\u770B\u62A4` : "";
+    map.update(features, state.mapUi, state.lastClick.id, state.lastClick.waypoint);
   };
   var getAllInspectionPoints = () => {
     const all = [];
@@ -18255,6 +18485,7 @@ void main() {
     }
     selectView(views[0]);
   };
+  var alertSource = (alert) => alert.source || (alert.taskId ? "\u8FB9\u5DE1\u8FB9\u68C0" : "\u5176\u4ED6");
   var showAlertModal = (alert) => {
     const task = DATA.tasks[alert.taskId];
     const check = getMetrics().quality.due.find((check2) => check2.target === alert.id);
@@ -18264,7 +18495,7 @@ void main() {
       { mode: "optical", label: "\u53EF\u89C1\u5149", src: alert.bgImg }
     ].filter((view) => view.src) : [];
     const reason = check?.outcome === "blocked" ? check.latest.reason || "\u91C7\u96C6\u5931\u8D25\uFF0C\u5F85\u8865\u68C0" : check?.outcome === "valid" ? "\u672C\u6B21\u8BB0\u5F55\u672A\u9644\u5F71\u50CF" : "\u8BC1\u636E\u5F85\u6838\u9A8C";
-    const preview = views.length ? `
+    const preview = !task ? "" : views.length ? `
         <figure class="alert-preview">
           <div class="alert-frame" aria-live="polite"></div>
           <figcaption><span>\u6F14\u793A\u5F71\u50CF \xB7 \u4EC5\u4F5C\u793A\u610F</span></figcaption>
@@ -18277,11 +18508,11 @@ void main() {
           <div class="alert-record">
             ${detailFields([
       ["\u8BBE\u5907\u4E0E\u4F4D\u7F6E", `${alert.device} \xB7 ${alert.loc}`],
-      ["\u5DE1\u68C0\u4EFB\u52A1", task ? `${task.bot} \xB7 ${task.taskName}` : "\u672A\u5173\u8054"],
-      ["\u68C0\u67E5\u9879", check?.name],
+      ["\u544A\u8B66\u6765\u6E90", alertSource(alert)],
+      ...task ? [["\u5DE1\u68C0\u4EFB\u52A1", `${task.bot} \xB7 ${task.taskName}`], ["\u68C0\u67E5\u9879", check?.name]] : [],
       ["\u672C\u6B21\u8BB0\u5F55", alert.eviResult],
       ["\u4E0A\u6B21\u8BB0\u5F55", `${alert.lastTime} \xB7 ${alert.lastResult}`],
-      ["\u8BC1\u636E\u72B6\u6001", evidenceState]
+      ...task ? [["\u8BC1\u636E\u72B6\u6001", evidenceState]] : []
     ])}
             <div class="alert-assignment">${detailFields([
       ["\u8D23\u4EFB\u73ED\u7EC4", alert.owner || "\u5F85\u5206\u6D3E"],
@@ -18290,7 +18521,7 @@ void main() {
           </div>
         </div>
         <div class="detail-actions">
-          <button type="button" data-location-only>\u67E5\u770B\u544A\u8B66\u4F4D\u7F6E</button>
+          ${projectSite(alert.coords, false) ? '<button type="button" data-location-only>\u67E5\u770B\u544A\u8B66\u4F4D\u7F6E</button>' : ""}
           ${task ? `<button type="button" data-locate="${alert.taskId}">\u67E5\u770B\u5DE1\u68C0\u8DEF\u7EBF</button>` : ""}
         </div>`, views.length ? "alert" : "alert-empty");
     state.alertView = null;
@@ -18298,14 +18529,14 @@ void main() {
   };
   var showAlertList = (category) => {
     const { open, critical } = getMetrics().alerts;
-    const alerts = category === "critical" ? critical : open.filter((alert) => !category || classifyRiskCategory(alert) === category);
-    const title = category === "critical" ? "\u672A\u95ED\u73AF\u4E25\u91CD\u544A\u8B66" : RISK_CATEGORY_LABEL[category] || "\u672A\u95ED\u73AF\u544A\u8B66";
+    const alerts = category === "critical" ? critical : open;
+    const title = category === "critical" ? "\u672A\u95ED\u73AF\u4E25\u91CD\u544A\u8B66" : "\u5168\u90E8\u672A\u95ED\u73AF\u544A\u8B66";
     showDetail(
       title,
       `\u5171 ${alerts.length} \u8D77\uFF0C\u5305\u542B\u5DF2\u53D1\u5355\u4F46\u5C1A\u672A\u5173\u95ED\u7684\u544A\u8B66\u3002`,
       alerts.map((alert) => detailRow(
         `${alert.time}\u3000${alert.defect}`,
-        `${alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"} \xB7 ${alert.next}`,
+        `${alertSource(alert)} \xB7 ${alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"}`,
         `${ALARM_LEVEL_LABEL[alert.level]} \xB7 ${alert.state}`,
         alert.id
       )).join("")
@@ -18343,9 +18574,14 @@ void main() {
     } else if (key === "patrols") {
       const schedules = DATA.patrolSchedules;
       const unassigned = schedules.filter((item) => item.state === "pending" && !item.robotId).length;
+      const byType = ["\u56DB\u8F6E", "\u6302\u8F68"].map((type) => {
+        const group = schedules.filter((item) => item.type === type);
+        const counts = Object.entries(PATROL_STATUS).map(([state2, label]) => `${label} ${group.filter((item) => item.state === state2).length}`);
+        return `${type} ${group.length} \u9879\uFF08${counts.join("\u3001")}\uFF09`;
+      });
       showDetail(
         "\u5DE1\u68C0\u4EFB\u52A1 \xB7 \u5F53\u65E5\u6392\u671F",
-        `\u5171 ${schedules.length} \u9879\uFF0C\u5F85\u6267\u884C\u4EFB\u52A1\u4E2D\u6709 ${unassigned} \u9879\u5C1A\u672A\u5206\u914D\u673A\u5668\u4EBA\u3002\u70B9\u51FB\u6267\u884C\u4E2D\u7684\u4EFB\u52A1\u67E5\u770B\u8DEF\u7EBF\u3002`,
+        `${byType.join("\uFF0C")}\u3002\u5F85\u5206\u914D ${unassigned} \u9879\u3002\u70B9\u51FB\u5E26\u6709\u7BAD\u5934\u7684\u4EFB\u52A1\u67E5\u770B\u8DEF\u7EBF\u3002`,
         schedules.map((item) => detailRow(
           `${item.id} \xB7 ${item.name}`,
           `${item.type} \xB7 ${item.window} \xB7 ${item.robotId || "\u5F85\u5206\u914D"}`,
@@ -18366,7 +18602,7 @@ void main() {
       );
     } else if (key === "fleet") {
       showDetail(
-        "\u673A\u5668\u4EBA \xB7 \u8C03\u5EA6\u72B6\u6001",
+        "\u53EF\u8C03\u5EA6\u673A\u5668\u4EBA \xB7 \u8C03\u5EA6\u72B6\u6001",
         `\u53EF\u7ACB\u5373\u8C03\u5EA6 ${fleet.ready} \u53F0\u3002\u4EC5\u7EDF\u8BA1\u5728\u7EBF\u5F85\u673A\u3001\u65E0\u4EFB\u52A1\u5360\u7528\u4E14\u5DF2\u786E\u8BA4\u53EF\u8C03\u5EA6\u7684\u673A\u5668\u4EBA\u3002`,
         DATA.robots.map((robot) => detailRow(
           `${robot.id} \xB7 ${robot.robotType}`,
@@ -18483,7 +18719,6 @@ void main() {
     offline: "\u79BB\u7EBF",
     unknown: "\u672A\u4E0A\u62A5"
   };
-  var RISK_CATEGORY_LABEL = { device: "\u8BBE\u5907\u5F02\u5E38", infrared: "\u70ED\u6210\u50CF", gas: "\u6C14\u4F53\u5F02\u5E38", safeBehavior: "\u5B89\u5168\u884C\u4E3A", capture: "\u91C7\u96C6\u5931\u8D25" };
   var ALARM_LEVEL_LABEL = { danger: "\u4E25\u91CD", warn: "\u8B66\u544A", info: "\u63D0\u793A" };
   var CHECK_LABEL = { valid: "\u6709\u6548", missed: "\u6F0F\u68C0", blocked: "\u4E0D\u53EF\u68C0", unknown: "\u5F85\u6838" };
   var getMetrics = () => ({
@@ -18492,165 +18727,147 @@ void main() {
     guards: guardSummary(DATA.workTickets),
     fleet: fleetSummary(DATA.robots, DATA.workTickets, DATA.patrolSchedules)
   });
-  var renderCommandSummary = ({ alerts, quality, guards, fleet }) => {
-    document.getElementById("snapshot-time").textContent = `\u5FEB\u7167 ${DATA.snapshot.date} ${DATA.snapshot.time}`;
-    const gaps = quality.missed + quality.blocked + quality.unknown;
-    const stats = [
-      ["alerts", "\u672A\u95ED\u73AF\u4E25\u91CD\u544A\u8B66", alerts.critical.length, "\u8D77", `\u5168\u90E8\u672A\u95ED\u73AF ${alerts.open.length} \u8D77 \xB7 \u5DF2\u53D1\u5355 ${alerts.dispatched} \u8D77`, alerts.critical.length ? "danger" : "neutral"],
-      ["quality", "\u6709\u6548\u5DE1\u68C0\u7387", quality.rate ?? "\u2014", quality.rate === null ? "" : "%", `\u5DF2\u5230\u671F ${quality.due.length} \u9879 \xB7 \u6709\u6548 ${quality.valid} \u9879`, "cyan"],
-      ["gaps", "\u5F85\u8865\u68C0\u4E0E\u6838\u9A8C", gaps, "\u9879", `\u6F0F\u68C0 ${quality.missed} \xB7 \u4E0D\u53EF\u68C0 ${quality.blocked}${quality.unknown ? ` \xB7 \u5F85\u6838 ${quality.unknown}` : ""}`, gaps ? "warn" : "neutral"],
-      ["guards", "\u6B63\u5728\u770B\u62A4", guards.guarding, "\u9879", `\u5F85\u6267\u884C ${guards.pending} \xB7 \u6302\u8D77 ${guards.paused} \xB7 \u7EC8\u6B62 ${guards.terminated}`, guards.paused || guards.terminated ? "warn" : "green"],
-      ["fleet", "\u53EF\u8C03\u5EA6\u673A\u5668\u4EBA", fleet.ready, "\u53F0", `\u6267\u884C\u4E2D ${fleet.executing} \xB7 \u5145\u7535 ${fleet.charging} \xB7 \u6545\u969C ${fleet.fault}`, fleet.ready ? "cyan" : "warn"]
-    ];
-    document.getElementById("command-summary").innerHTML = stats.map(([key, label, value, unit, meta, tone]) => `
-        <button type="button" class="command-stat tone-${tone}" data-detail="${key}">
-          <span class="cs-text"><strong>${label}</strong><span>${meta}</span></span>
-          <span class="cs-value"><b>${value}</b>${unit}</span>
-        </button>`).join("");
-  };
-  var renderRobotBody = ({ fleet }) => {
+  var renderRobotStatus = ({ fleet }) => {
     const robots = DATA.robots;
-    document.getElementById("fleet-total").textContent = `\u5728\u7EBF ${fleet.online} / \u5728\u518C ${robots.length} \u53F0`;
-    const kpis = document.getElementById("robot-body-kpis");
-    const counts = ["executing", "charging", "fault", "standby", "returning", "offline", "unknown"];
-    const activeStates = counts.filter((key) => fleet[key] || key === "standby" && !fleet.unknown && !fleet.offline);
-    kpis.innerHTML = activeStates.map((key) => `
-        <span class="rb-kpi is-${key}">${ROBOT_BODY_STATE[key]}<b>${fleet[key]}</b></span>`).join("");
-    const list = document.getElementById("robot-body-list");
-    list.innerHTML = robots.map((robot) => {
-      const status = robotState(robot);
-      const mile = ROBOT_MILEAGE_KM[robot.id];
-      const battery = Number.isFinite(robot.battery) ? robot.battery : null;
-      return `
-          <button type="button" class="rb-row rb-robot is-${status}" data-robot="${robot.id}" title="${robot.model || robot.robotType}">
-            <span class="rb-id"><b>${robot.id}</b><i class="rb-type">${robot.robotType}</i></span>
-            <span class="rb-state"><i class="rb-dot"></i>${ROBOT_BODY_STATE[status]}</span>
-            <span class="rb-batt"><span class="rb-batt-track"><span class="rb-batt-fill" style="width:${battery ?? 0}%"></span></span><b>${battery === null ? "\u2014" : battery + "%"}</b></span>
-            <span class="rb-mile">${mile == null ? "\u2014" : mile.toLocaleString("en-US") + " km"}</span>
-          </button>`;
-    }).join("") || '<div class="empty-message">\u6682\u65E0\u673A\u5668\u4EBA\u8BB0\u5F55</div>';
-    list.querySelectorAll("[data-robot]").forEach((btn) => {
-      btn.onclick = () => setFocus("robot", btn.dataset.robot);
-    });
-    const sumKm = (read) => robots.length && robots.every((robot) => Number.isFinite(read(robot))) ? robots.reduce((sum, robot) => sum + read(robot), 0).toLocaleString("en-US") + " km" : "\u2014";
-    document.getElementById("robot-vars").innerHTML = `
-        <span>\u5F53\u65E5\u91CC\u7A0B <b>${sumKm((robot) => robot.dayKm)}</b></span>
-        <span>\u7D2F\u8BA1\u91CC\u7A0B <b>${sumKm((robot) => ROBOT_MILEAGE_KM[robot.id])}</b></span>`;
-    const { gasSensors, gimbals } = ATTACHMENT_SUMMARY_BASE;
-    document.getElementById("robot-payload").innerHTML = [[gasSensors, "\u6C14\u4F53\u63A2\u5934"], [gimbals, "\u4E91\u53F0"]].map(([item, name]) => `<span>${name} ${item.total} <b>\u79BB\u7EBF ${item.offline}</b></span>`).join("");
+    const distance = (read) => robots.length && robots.every((robot) => Number.isFinite(read(robot))) ? robots.reduce((sum, robot) => sum + read(robot), 0).toLocaleString("en-US") + " km" : "\u2014";
+    document.getElementById("fleet-total").innerHTML = `
+      <span>\u5728\u7EBF <b>${fleet.online} / ${robots.length}</b></span>
+      <span>\u6267\u884C\u4E2D <b>${fleet.executing}</b></span>
+      <span>\u53EF\u8C03\u5EA6 <b>${fleet.ready}</b> \u203A</span>`;
+    document.getElementById("robot-stats").innerHTML = `
+        <span>\u4ECA\u65E5\u91CC\u7A0B <b>${distance((r) => r.dayKm)}</b></span>
+        <span>\u7D2F\u8BA1 <b>${distance((r) => ROBOT_MILEAGE_KM[r.id])}</b></span>`;
   };
-  var toMinuteRange = (text) => {
-    const match = String(text || "").match(/(\d{1,2}):(\d{2})\D+(\d{1,2}):(\d{2})/);
-    if (!match) return null;
-    return [Number(match[1]) * 60 + Number(match[2]), Number(match[3]) * 60 + Number(match[4])];
-  };
-  var toClockLabel = (minutes) => `${pad2(Math.floor(minutes / 60))}:${pad2(minutes % 60)}`;
-  var renderGuardCalendar = (tickets) => {
+  var renderGuardCalendar = () => {
+    const schedule = nearbySchedule(DATA.snapshot.time, [
+      ...DATA.patrolSchedules.map((p) => ({ ...p, kind: "patrol", label: "\u5DE1\u68C0", target: p.taskId })),
+      ...DATA.workTickets.filter((w) => w.scheduled).map((w) => ({
+        ...w,
+        kind: "guard",
+        label: "\u770B\u62A4",
+        target: w.id,
+        shared: w.method === "daily"
+      })),
+      ...DATA.chargingSchedules.map((c) => ({ ...c, kind: "charge", label: "\u5145\u7535", target: c.dockId, name: c.dockId }))
+    ]);
     const host = document.getElementById("guard-calendar");
-    if (!host) return;
-    const ranged = tickets.map((ticket) => ({ ticket, range: toMinuteRange(ticket.window) })).filter((item) => item.range);
-    if (!ranged.length) {
-      host.innerHTML = '<div class="gc-empty">\u5F53\u65E5\u6682\u65E0\u770B\u62A4\u6392\u671F</div>';
+    if (!schedule || !DATA.robots.length) {
+      host.innerHTML = `<div class="empty-message">${schedule ? "\u6682\u65E0\u673A\u5668\u4EBA" : "\u5FEB\u7167\u65F6\u95F4\u65E0\u6548"}</div>`;
       return;
     }
-    const start = Math.min(...ranged.map((item) => item.range[0]));
-    const end = Math.max(...ranged.map((item) => item.range[1]));
-    const hourStart = Math.floor(start / 60) * 60;
-    const hourEnd = Math.ceil(end / 60) * 60;
-    const span = Math.max(60, hourEnd - hourStart);
-    const tickStep = Math.max(60, Math.ceil(span / 360) * 60);
+    const { now, first, last, entries } = schedule;
+    const percent = (minutes) => (minutes - first) / (last - first) * 100;
     const ticks = [];
-    for (let minute2 = hourStart; minute2 <= hourEnd; minute2 += tickStep) ticks.push(minute2);
-    if (ticks[ticks.length - 1] !== hourEnd) ticks.push(hourEnd);
-    const [hour, minute] = DATA.snapshot.time.split(":").map(Number);
-    const now = hour * 60 + minute;
-    const marker = now >= hourStart && now <= hourEnd ? `<i class="gc-now" style="left:${(now - hourStart) / span * 100}%"></i>` : "";
-    const legend = Object.keys(WORK_STATUS).filter((key) => tickets.some((ticket) => ticket.state === key));
-    const rows = DATA.robots.map((robot) => {
-      const assigned = ranged.filter(({ ticket }) => ticket.robotId === robot.id);
-      const blocks = assigned.map(({ ticket, range }) => {
-        const left = (range[0] - hourStart) / span * 100;
-        const width = (range[1] - range[0]) / span * 100;
-        const narrow = width < 13;
-        const label = narrow ? ticket.name.slice(0, 2) : ticket.name;
-        return `<button type="button" class="gc-task is-${ticket.state}${narrow ? " is-narrow" : ""}" data-work="${ticket.id}" style="left:${left}%;width:${width}%" title="${ticket.name} \xB7 ${ticket.window} \xB7 ${WORK_STATUS[ticket.state] || ticket.state}"><b>${label}</b></button>`;
-      }).join("");
-      return `<div class="gc-row${assigned.length ? "" : " is-idle"}">
-            <div class="gc-res"><b>${robot.id}</b><span>${robot.robotType}</span></div>
-            <div class="gc-track">${blocks || '<span class="gc-idle">\u65E0\u770B\u62A4\u6392\u671F</span>'}${marker}</div>
-          </div>`;
-    }).join("");
+    for (let time = first; time <= last; time += 60) {
+      ticks.push(`<span style="left:${percent(time)}%">${pad2(time / 60)} \u65F6</span>`);
+    }
     host.innerHTML = `
-      <div class="gc-head">
-        <span class="gc-title">\u5F53\u65E5\u770B\u62A4\u6392\u671F</span>
-        <span class="gc-legend">${legend.map((key) => `<i class="is-${key}"></i>${WORK_STATUS[key]}`).join("")}</span>
-      </div>
-      <div class="gc-axis"><span class="gc-res-label">\u8F66\u8F86</span><div class="gc-ticks">${ticks.map((minute2) => `<span style="left:${(minute2 - hourStart) / span * 100}%">${toClockLabel(minute2)}</span>`).join("")}</div></div>
-      <div class="gc-rows" style="--gc-hours:${Math.max(1, Math.round(span / 60))}">${rows}</div>`;
-    host.querySelectorAll("[data-work]").forEach((btn) => {
-      btn.onclick = () => setFocus("work", btn.dataset.work);
-    });
+      <div class="gc-axis"><span>\u8F66\u53F7</span><div class="gc-ticks">${ticks.join("")}</div></div>
+      <div class="gc-rows">${DATA.robots.map((robot) => {
+      const charge = batteryPercent(robot.battery);
+      const status = ROBOT_BODY_STATE[robotState(robot)];
+      const battery = charge === null ? "\u7535\u91CF\u672A\u4E0A\u62A5" : `\u7535\u91CF ${charge}%`;
+      const events = groupRobotSchedule(entries, robot.id);
+      const blocks = events.map((entry) => {
+        const label = `${robot.id} \xB7 ${entry.window} \xB7 ${entry.shared ? "\u8DDF\u968F\u5DE1\u68C0\u770B\u62A4" : entry.label} \xB7 ${entry.name}`;
+        const width = percent(entry.end) - percent(entry.start);
+        const active = entry.start <= now && now < entry.end;
+        const shortLabel = entry.kind === "guard" ? "\u62A4" : entry.label[0];
+        const action = entry.target ? `data-feature-id="${entry.target}"` : 'data-detail="patrols"';
+        const insets = entry.guards.map((guard) => {
+          const description = `${robot.id} \xB7 ${guard.window} \xB7 \u8DDF\u968F\u5DE1\u68C0\u770B\u62A4 \xB7 ${guard.name}`;
+          const current = guard.start <= now && now < guard.end;
+          return `<button class="gc-inset" data-feature-id="${guard.target}" aria-current="${current ? "time" : "false"}"
+                    title="${description}" aria-label="${description}">\u770B\u62A4</button>`;
+        }).join("");
+        return `<div class="gc-block${insets ? " has-guard" : ""}" style="left:${percent(entry.start)}%;width:${width}%">
+                <button class="gc-task gc-${entry.kind}" aria-current="${active ? "time" : "false"}" ${action} title="${label}" aria-label="${label}">
+                    ${width < 8 ? "" : width < 13 ? shortLabel : entry.label}</button>
+                ${insets ? `<span class="gc-insets" role="group" aria-label="\u968F\u884C\u4EFB\u52A1">${insets}</span>` : ""}
+            </div>`;
+      });
+      return `<div class="gc-row">
+          <button class="gc-robot" style="--charge:${charge ?? 0}%" data-feature-id="${robot.id}" title="${robot.robotType} \xB7 ${status} \xB7 ${battery}" aria-label="${robot.id} \xB7 ${status} \xB7 ${battery}">
+            <b>${robot.id}</b><span>${charge === null ? "\u2014" : charge + "%"}</span>
+          </button>
+          <div class="gc-track">${blocks.join("") || "<span>\u6682\u65E0\u6392\u671F</span>"}</div>
+        </div>`;
+    }).join("")}
+        <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${percent(now)}%" title="\u5FEB\u7167 ${DATA.snapshot.time}"></i></div>
+      </div>`;
+  };
+  var renderQuality = (quality) => {
+    const due = quality.due.length;
+    let offset = 0;
+    const arcs = [];
+    const labels = [];
+    for (const [key, label] of Object.entries(CHECK_LABEL)) {
+      const count = quality[key];
+      if (key === "unknown" && !count) continue;
+      if (count && due) {
+        const share = count / due * 100;
+        arcs.push(`<circle class="quality-${key}" cx="60" cy="60" r="52" pathLength="100"
+                stroke-dasharray="${share} 100" stroke-dashoffset="-${offset}"/>`);
+        offset += share;
+      }
+      labels.push(`<span class="quality-${key}">${label}<b>${count}</b></span>`);
+    }
+    document.getElementById("inspection-summary").innerHTML = `
+      <button class="quality-ring" data-detail="quality" title="\u67E5\u770B\u5230\u671F\u68C0\u67E5\u9879">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52"/>${arcs.join("")}</svg>
+        <b>${quality.rate === null ? "\u2014" : quality.rate + "%"}</b>\u6709\u6548\u5DE1\u68C0\u7387
+      </button>
+      <div class="quality-labels">
+        <div>\u5230\u671F <b>${due}</b> \u9879</div>
+        <div class="quality-breakdown">${labels.join("")}</div>
+        <button class="detail-link" data-detail="gaps">\u5F85\u8865\u68C0\u4E0E\u6838\u9A8C ${due - quality.valid} \u9879 \u203A</button>
+      </div>`;
+  };
+  var renderPatrolDeck = ({ quality }) => {
+    renderQuality(quality);
+    const schedules = DATA.patrolSchedules;
+    const running = schedules.filter((p) => p.state === "running");
+    const pending = schedules.filter((p) => p.state === "pending");
+    const completed = schedules.filter((p) => p.state === "completed");
+    const unassigned = pending.filter((p) => !p.robotId).length;
+    document.getElementById("patrol-totals").textContent = `\u5F53\u65E5 ${schedules.length} \u9879${unassigned ? ` \xB7 \u5F85\u5206\u914D ${unassigned}` : ""} \u203A`;
+    document.getElementById("patrol-status").innerHTML = `
+      <span>\u6267\u884C\u4E2D <b>${running.length}</b></span><span>\u5F85\u6267\u884C <b>${pending.length}</b></span><span>\u5DF2\u5B8C\u6210 <b>${completed.length}</b></span>`;
+    const routes = [...running, ...completed].filter((p) => DATA.tasks[p.taskId]);
+    document.getElementById("patrol-cols").innerHTML = routes.map((p) => {
+      const points = DATA.taskHierarchy[p.taskId]?.inspectionPoints || [];
+      const progress = DATA.tasks[p.taskId]?.prog;
+      const reached = points.filter((point) => point.reached).length;
+      const value = progress ? `${reached} / ${points.length} \u70B9` : "\u8FDB\u5EA6\u5F85\u6838";
+      return `<button class="pd-row" data-state="${p.state}" data-feature-id="${p.taskId}" data-patrol-task="${p.taskId}" title="${p.name} \xB7 \u5DF2\u5230 ${value}">
+            <span class="pd-type">${p.type}</span><strong>${p.name}</strong><span class="pd-count">${p.state === "completed" ? "\u5DF2\u5B8C\u6210" : value}</span>
+            <span class="pd-progress"><i style="width:${progress || "0%"}"></i></span>
+        </button>`;
+    }).join("") || '<div class="empty-message">\u6682\u65E0\u5DE1\u68C0\u8DEF\u7EBF</div>';
   };
   var renderGuardTasks = ({ guards }) => {
     const tickets = DATA.workTickets;
-    document.getElementById("guard-permits").textContent = `${guards.permits} \u5F20\u4F5C\u4E1A\u7968 \xB7 ${guards.executions} \u6B21\u6267\u884C`;
-    const summary = [["\u4EFB\u52A1", guards.tasks], ["\u770B\u62A4\u4E2D", guards.guarding], ["\u5F85\u6267\u884C", guards.pending], ["\u5DF2\u5B8C\u6210", guards.completed]];
-    document.getElementById("guard-summary").innerHTML = summary.map(([label, value]) => `<div class="guard-stat"><span>${label}</span><b>${value}</b></div>`).join("");
-    const activeEl = document.getElementById("guard-active");
-    const active = tickets.find((ticket) => ticket.state === "paused") || tickets.find((ticket) => ticket.state === "guarding");
-    if (active) {
-      const method = active.method === "daily" ? `\u8DDF\u968F ${active.linkedTaskId || "\u5F85\u5173\u8054\u5DE1\u68C0"}` : "\u6307\u5B9A\u770B\u62A4";
-      activeEl.innerHTML = `
-          <button type="button" class="guard-active-card is-${active.state}" data-work="${active.id}">
-            <span class="gac-main"><b>${active.areaName} \xB7 ${active.name}</b><span>${active.robotId || "\u5F85\u5206\u914D"} \xB7 ${method}</span></span>
-            <span class="gac-time"><b>${WORK_STATUS[active.state]}</b>${active.window || "\u672A\u6392\u671F"}</span>
-          </button>`;
-      activeEl.querySelector("[data-work]").onclick = () => setFocus("work", active.id);
-    } else {
-      activeEl.innerHTML = '<div class="empty-message">\u5F53\u524D\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u4F5C\u4E1A\u770B\u62A4</div>';
+    const active = tickets.find((t) => t.state === "paused") || tickets.find((t) => t.state === "guarding");
+    document.getElementById("guard-total").textContent = `${guards.permits} \u5F20\u7968 \xB7 ${guards.executions} \u6B21\u6267\u884C \u203A`;
+    const states = { ...WORK_STATUS, unknown: "\u5F85\u6838" };
+    document.getElementById("guard-summary").innerHTML = Object.entries(states).filter(([key]) => guards[key] || ["guarding", "pending", "completed"].includes(key)).map(([key, label]) => `<button data-detail="guards" class="guard-${key}">${label}<b>${guards[key]}</b></button>`).join("");
+    const host = document.getElementById("guard-active");
+    if (!active) {
+      host.innerHTML = '<div class="empty-message">\u5F53\u524D\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u770B\u62A4</div>';
+      return;
     }
-    renderGuardCalendar(tickets.filter((ticket) => ticket.scheduled === true));
+    const execution = active.executions?.at(-1);
+    const method = active.method === "daily" ? `\u8DDF\u968F ${active.linkedTaskId || "\u5F85\u5173\u8054\u5DE1\u68C0"}` : "\u6307\u5B9A\u770B\u62A4";
+    host.innerHTML = `<button data-feature-id="${active.id}" class="guard-job guard-${active.state}">
+      <span><strong>${active.name}</strong>${active.areaName}<b>${active.state === "guarding" ? "\u6B63\u5728\u770B\u62A4" : WORK_STATUS[active.state]} \u203A</b></span>
+      <span>${active.robotId || "\u5F85\u5206\u914D"} \xB7 ${method}<time>${active.window || "\u672A\u6392\u671F"}</time></span>
+      <span class="guard-record">${execution?.verification || "\u5F85\u6838\u9A8C"}<i></i>${execution?.evidence || "\u6682\u65E0\u7559\u8BC1"}</span>
+    </button>`;
   };
-  var renderPatrolDeck = () => {
-    const totalsEl = document.getElementById("patrol-totals");
-    const colsEl = document.getElementById("patrol-cols");
-    if (!totalsEl || !colsEl) return;
-    const schedules = DATA.patrolSchedules || [];
-    const totals = { running: 0, pending: 0, completed: 0 };
-    schedules.forEach((item) => {
-      if (totals[item.state] !== void 0) totals[item.state] += 1;
-    });
-    totalsEl.innerHTML = `
-      <button type="button" class="detail-link" data-detail="patrols">\u5F53\u65E5\u6392\u671F <b>${schedules.length}</b> \u203A</button>
-      <span class="pt-running">\u6267\u884C\u4E2D <b>${totals.running}</b></span>
-      <span class="pt-pending">\u5F85\u6267\u884C <b>${totals.pending}</b>\uFF08\u5F85\u5206\u914D ${schedules.filter((schedule) => schedule.state === "pending" && !schedule.robotId).length}\uFF09</span>
-      <span class="pt-completed">\u5DF2\u5B8C\u6210 <b>${totals.completed}</b></span>`;
-    colsEl.innerHTML = ["\u56DB\u8F6E", "\u6302\u8F68"].map((type) => {
-      const list = schedules.filter((item) => item.type === type);
-      const typeCounts = { running: 0, pending: 0, completed: 0 };
-      list.forEach((item) => {
-        if (typeCounts[item.state] !== void 0) typeCounts[item.state] += 1;
-      });
-      const rows = list.filter((item) => item.state !== "completed").sort((a, b) => a.state === b.state ? 0 : a.state === "running" ? -1 : 1).slice(0, 3).map((item) => {
-        const running = item.state === "running";
-        const task = item.taskId ? DATA.tasks[item.taskId] : null;
-        const tag = running ? `\u6267\u884C\u4E2D ${task?.prog || ""}` : "\u5F85\u6267\u884C";
-        const meta = `${item.robotId || "\u5F85\u5206\u914D"} \xB7 ${item.window || "--"}`;
-        return running && item.taskId ? `<button type="button" class="pd-row is-running" data-patrol-task="${item.taskId}"><i class="pd-dot"></i><span class="pd-name">${item.name}</span><span class="pd-meta">${meta}</span><span class="pd-state">${tag}</span></button>` : `<div class="pd-row is-${item.state}"><i class="pd-dot"></i><span class="pd-name">${item.name}</span><span class="pd-meta">${meta}</span><span class="pd-state">${tag}</span></div>`;
-      }).join("");
-      return `
-          <section class="pd-type is-${type === "\u56DB\u8F6E" ? "wheel" : "rail"}">
-            <header class="pd-type-head">
-              <span class="pd-type-name"><i class="pd-type-icon"></i>${type}</span>
-              <span class="pd-type-stats"><span>\u6392\u671F <b>${list.length}</b></span><span class="is-running">\u6267\u884C\u4E2D <b>${typeCounts.running}</b></span><span class="is-pending">\u5F85\u6267\u884C <b>${typeCounts.pending}</b></span><span class="is-completed">\u5DF2\u5B8C\u6210 <b>${typeCounts.completed}</b></span></span>
-            </header>
-            <div class="pd-rows">${rows || '<span class="pd-empty">\u6682\u65E0\u5F85\u6267\u884C\u6216\u8FDB\u884C\u4E2D\u7684\u4EFB\u52A1</span>'}</div>
-          </section>`;
-    }).join("");
-    colsEl.querySelectorAll("[data-patrol-task]").forEach((btn) => {
-      btn.onclick = () => setFocus("route", btn.dataset.patrolTask);
-    });
-  };
+  document.getElementById("operations").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-feature-id]");
+    if (button) locateFeature(button.dataset.featureId);
+  });
   var ALERT_PAGE_SIZE = 3;
   var getAlertPageCount = () => Math.max(1, document.querySelectorAll("#side-inspect-list .alert-page").length);
   var syncAlertCarouselUi = () => {
@@ -18724,27 +18941,52 @@ void main() {
     });
     if (alertCarouselTimer) clearInterval(alertCarouselTimer);
     alertCarouselTimer = setInterval(() => {
-      if (document.hidden || state.alertCarouselPaused || state.alertCarouselHover || Date.now() < state.alertCarouselPauseUntil) return;
+      if (alertTray.hidden || document.hidden || state.alertCarouselPaused || state.alertCarouselHover || Date.now() < state.alertCarouselPauseUntil) return;
       if (listEl.contains(document.activeElement) || detailOverlay.style.display === "flex") return;
       if (getAlertPageCount() <= 1) return;
       goAlertPage(state.alertCarouselPage + 1);
     }, 5e3);
   };
+  var alertTray = document.getElementById("alert-tray");
+  var alertToggle = document.getElementById("alert-toggle");
+  function toggleAlerts(open) {
+    state.trayOpen = open;
+    alertTray.hidden = !open;
+    alertToggle.setAttribute("aria-expanded", String(open));
+    alertToggle.setAttribute("aria-label", open ? "\u6536\u8D77\u5168\u90E8\u544A\u8B66" : "\u5C55\u5F00\u5168\u90E8\u544A\u8B66");
+    state.alertCarouselHover = false;
+    if (open) {
+      openPopover();
+      closeMapPopup();
+      goAlertPage(state.alertCarouselPage, { smooth: false });
+      document.getElementById("close-tray").focus({ preventScroll: true });
+    } else if (alertTray.contains(document.activeElement)) alertToggle.focus({ preventScroll: true });
+  }
+  alertToggle.onclick = () => toggleAlerts(!state.trayOpen);
+  document.getElementById("close-tray").onclick = () => toggleAlerts(false);
   var alertRow = (alert) => {
     const critical = alert.level === "danger";
     return `
-      <button type="button" class="side-alert is-${alert.level}${state.currentAlertId === alert.id ? " selected" : ""}" data-alert="${alert.id}">
+      <button type="button" class="side-alert is-${alert.level}${state.currentAlertId === alert.id ? " selected" : ""}" data-alert="${alert.id}" title="${alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"} \xB7 ${alert.state || "\u72B6\u6001\u5F85\u6838"}">
         <span class="sa-top"><span class="sa-level">${ALARM_LEVEL_LABEL[alert.level] || "\u5F85\u6838"}</span><strong>${alert.defect}</strong><time>${alert.time}</time></span>
-        <span class="sa-meta"><span>${alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"}</span><b>${alert.state || "\u72B6\u6001\u5F85\u6838"}</b></span>
-        ${critical ? `<span class="sa-next">${alert.loc || "\u4F4D\u7F6E\u5F85\u6838"} \xB7 ${alert.next || "\u5F85\u660E\u786E\u4E0B\u4E00\u6B65"}</span>` : ""}
+        ${critical ? `<span class="sa-meta"><span>${alertSource(alert)} \xB7 ${alert.loc || alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"}</span><b>${alert.state || "\u72B6\u6001\u5F85\u6838"}</b></span>
+        <span class="sa-next">${alert.next || "\u5F85\u660E\u786E\u4E0B\u4E00\u6B65"}</span>` : `<span class="sa-source">${alertSource(alert)} \xB7 ${alert.loc || alert.device}</span>`}
       </button>`;
   };
-  var renderEdgeInspection = ({ alerts }) => {
+  var renderAlertBubble = ({ alerts }) => {
     const listEl = document.getElementById("side-inspect-list");
     const pager = document.getElementById("side-inspect-pager");
     const pinned = document.getElementById("critical-alerts");
     const { critical, others, open } = alerts;
-    document.getElementById("side-inspect-summary").textContent = `\u672A\u95ED\u73AF ${open.length} \u8D77  \u203A`;
+    const lead = document.getElementById("alert-lead");
+    const first = open[0];
+    lead.disabled = !first;
+    lead.dataset.alert = first?.id || "";
+    lead.dataset.level = first?.level || "empty";
+    lead.innerHTML = first ? `<span>${critical.length ? `\u4E25\u91CD ${critical.length} \u8D77` : ALARM_LEVEL_LABEL[first.level]}</span>
+        <strong>${first.defect}</strong><time>${first.time}</time>` : "\u6682\u65E0\u672A\u95ED\u73AF\u544A\u8B66";
+    alertToggle.innerHTML = `\u5168\u90E8\u544A\u8B66 <b>${open.length}</b><i></i>`;
+    document.getElementById("side-inspect-summary").textContent = `\u4E25\u91CD ${critical.length} \xB7 \u672A\u95ED\u73AF ${open.length} \u203A`;
     pinned.classList.toggle("is-group", critical.length > 1);
     pinned.classList.toggle("is-compact", critical.length > 2);
     pinned.setAttribute("aria-label", `\u4E25\u91CD\u672A\u95ED\u73AF ${critical.length} \u8D77`);
@@ -18790,16 +19032,9 @@ void main() {
     const { delta, reason } = compareSamples(item);
     return reason || `${delta > 0 ? "+" : ""}${formatNumber(delta, item.precision)}`;
   };
-  var renderDeviceSituation = ({ alerts }) => {
+  var renderDeviceSituation = () => {
     const el = document.getElementById("device-situation");
-    const categories = Object.entries(RISK_CATEGORY_LABEL).map(([key, label]) => {
-      const count = alerts.open.filter((alert) => classifyRiskCategory(alert) === key).length;
-      return `<button type="button" class="ds-ov-bar" data-overview-cat="${key}" ${count ? "" : "disabled"}>${label}<b>${count}</b></button>`;
-    });
     el.innerHTML = `
-      <section class="ds-overview" aria-label="\u672A\u95ED\u73AF\u62A5\u8B66\u6982\u89C8">
-        <div class="ds-ov-bars">${categories.join("")}</div>
-      </section>
       <div class="ds-units">
         ${DATA.businessOntology.units.map((unit) => {
       const objectCount = unit.objects.reduce((sum, item) => sum + item.count, 0);
@@ -18821,21 +19056,18 @@ void main() {
     }).join("") || '<div class="empty-message">\u6682\u65E0\u88C5\u7F6E\u6570\u636E</div>'}
       </div>
       <p class="ds-note">\u504F\u5DEE\uFF1D\u673A\u5668\u4EBA\u91C7\u96C6\u503C \u2212 \u8FDC\u7AEF\u503C\uFF0C\u767E\u5206\u6570\u4E4B\u5DEE\u7528\u767E\u5206\u70B9\u8868\u793A\u3002</p>`;
-    el.querySelectorAll("[data-overview-cat]").forEach((btn) => {
-      btn.onclick = () => showAlertList(btn.dataset.overviewCat);
-    });
     el.querySelectorAll("[data-unit]").forEach((btn) => {
       btn.onclick = () => showSampleDetail(btn.dataset.unit, btn.dataset.system);
     });
   };
   var renderCommandCenter = () => {
     const metrics = getMetrics();
-    renderCommandSummary(metrics);
-    renderRobotBody(metrics);
-    renderPatrolDeck();
+    renderRobotStatus(metrics);
+    renderGuardCalendar();
     renderGuardTasks(metrics);
-    renderEdgeInspection(metrics);
-    renderDeviceSituation(metrics);
+    renderPatrolDeck(metrics);
+    renderAlertBubble(metrics);
+    renderDeviceSituation();
   };
   var renderAll = () => {
     renderCommandCenter();
@@ -19003,6 +19235,20 @@ void main() {
     }, 50);
   };
   var toolbar = document.getElementById("map-toolbar");
+  var popoverButtons = toolbar.querySelectorAll("[data-popover]");
+  for (const button of toolbar.querySelectorAll(".panel-toggle")) {
+    const id2 = button.getAttribute("aria-controls");
+    const panel = document.getElementById(id2);
+    button.onclick = () => {
+      openPopover();
+      const visible = !state.panels[id2];
+      state.panels[id2] = visible;
+      panel.hidden = !visible;
+      button.setAttribute("aria-expanded", String(visible));
+      button.title = (visible ? "\u6536\u8D77" : "\u5C55\u5F00") + (id2 === "operations" ? "\u5DE6\u680F" : "\u53F3\u680F");
+      button.setAttribute("aria-label", button.title);
+    };
+  }
   var workStatus = document.getElementById("work-status");
   var search = document.getElementById("map-search-popover");
   var query = document.getElementById("map-search-input");
@@ -19019,6 +19265,9 @@ void main() {
       input.checked = layers.pointAreas[input.dataset.mapPointArea];
     }
     workStatus.value = layers.workStatus;
+    if (state.viewMode === "global") {
+      document.getElementById("top-context").textContent = toolbar.querySelector("[data-map-mode][aria-pressed=true]").title;
+    }
   }
   function revealFeature(item) {
     const ui2 = state.mapUi;
@@ -19031,7 +19280,13 @@ void main() {
   }
   function locateFeature(id2) {
     const item = siteFeatures().find((feature) => feature.id === id2);
-    if (!item || !projectSite(item.coords, false)) return false;
+    if (!item) return false;
+    if (!projectSite(item.coords, false)) {
+      if (item.kind !== "alert") return false;
+      if (state.trayOpen) toggleAlerts(false);
+      showAlertModal(item);
+      return true;
+    }
     setFocus(item.kind === "point" ? "inspectionPoint" : item.kind, item.id);
     return true;
   }
@@ -19075,7 +19330,7 @@ void main() {
   };
   document.getElementById("btn-reset-view").onclick = () => setFocus("all", "global");
   function openPopover(target) {
-    for (const button of toolbar.querySelectorAll("[aria-controls]")) {
+    for (const button of popoverButtons) {
       const popover = document.getElementById(button.getAttribute("aria-controls"));
       const show = button === target && !popover.classList.contains("open");
       button.setAttribute("aria-expanded", show);
@@ -19087,7 +19342,7 @@ void main() {
       }
     }
   }
-  for (const button of toolbar.querySelectorAll("[aria-controls]")) button.onclick = () => openPopover(button);
+  for (const button of popoverButtons) button.onclick = () => openPopover(button);
   function handleMapSearch(event) {
     event.preventDefault();
     const hit = searchSite(siteFeatures(), document.getElementById("map-search-type").value, query.value);
@@ -19107,6 +19362,7 @@ void main() {
   };
   document.addEventListener("click", (event) => {
     if (!toolbar.contains(event.target)) openPopover();
+    if (state.trayOpen && !alertTray.contains(event.target) && !alertToggle.contains(event.target) && !detailOverlay.contains(event.target)) toggleAlerts(false);
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -19115,6 +19371,7 @@ void main() {
       return;
     }
     if (detailOverlay.style.display === "flex") return closeDetail();
+    if (state.trayOpen) return toggleAlerts(false);
     openPopover();
     closeMapPopup();
   });
