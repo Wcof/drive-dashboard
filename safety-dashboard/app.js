@@ -2044,7 +2044,7 @@ const renderEvidence = () => {
     if (state.currentAlertId) {
         const a = DATA.alerts.find(x => x.id === state.currentAlertId);
         aimSafe = a.aimSafe; targetLabel = a.targetLabel; eviResult = a.eviResult; eviClass = a.eviClass; bgImg = a.bgImg;
-        eviRobotEl.innerText = `${DATA.tasks[a.taskId] ? DATA.tasks[a.taskId].bot : ''} | ${a.time} (历史异常快照)`;
+        eviRobotEl.innerText = `${DATA.tasks[a.taskId] ? DATA.tasks[a.taskId].bot : ''} | ${a.time} (历史异常记录)`;
         titleBadge = '证据回查';
     } else {
         const t = DATA.tasks[state.currentTaskId];
@@ -2697,7 +2697,7 @@ function handleBizJump(rawPayload) {
       <div class="bjt-body">
         <p>目标操作：<b>${info.label}</b>　·　目标路径：<code>${fullUrl}</code></p>
         ${paramPairs ? `<p class="bjt-params">携带参数：${paramPairs}</p>` : ''}
-        <p class="bjt-note">当前为离线／演示环境，真实业务系统域名与统一登录尚未接通；已保留大屏当前视图，不自动修改或闭环事件状态。</p>
+        <p class="bjt-note">当前环境尚未配置业务系统地址，已保留大屏当前视图与筛选状态。</p>
       </div>`;
     toast.hidden = false;
     toast.querySelector('.bjt-close').onclick = () => { toast.hidden = true; };
@@ -2821,7 +2821,7 @@ function initVideoPlayer(shell, alertItem) {
         const ss = String(curSec % 60).padStart(2, '0');
         ctx.fillStyle = '#e5f3ff';
         ctx.font = '12px monospace';
-        ctx.fillText(`${DATA.snapshot.date}  ${hh}:${mm}:${ss}  |  ${vid.camera}`, 14, 21);
+        ctx.fillText(`${formatShortDate(new Date())}  ${hh}:${mm}:${ss}  |  ${vid.camera}`, 14, 21);
         ctx.fillStyle = playing ? '#4ade80' : '#fbbf24';
         ctx.fillText(playing ? '● PLAY' : '❚❚ PAUSED', W - 88, 21);
 
@@ -2926,7 +2926,7 @@ function renderReview(entry, result, restore) {
     const retryBtn = detailBody.querySelector('[data-v-retry]');
     if (retryBtn) {
         retryBtn.onclick = () => {
-            retryBtn.textContent = '离线／演示环境无法发起拉取请求（证据缺口未改变）';
+            retryBtn.textContent = '当前暂无法连接录像服务，请在业务系统中核查';
             retryBtn.disabled = true;
         };
     }
@@ -3188,7 +3188,7 @@ const renderRobotStatus = ({ fleet }) => {
     const robots = DATA.robots;
     const types = [...new Set(robots.map(r => r.robotType))];
     const typeNote = types.length > 1 ? types.map(t => t + ' ' + robots.filter(r => r.robotType === t).length).join(' · ') : '';
-    document.querySelector('.schedule-heading').lastChild.textContent = (typeNote ? typeNote + '　' : '') + '近期日程 · '+DATA.snapshot.time;
+    document.querySelector('.schedule-heading').lastChild.textContent = (typeNote ? typeNote + '　' : '') + '近期日程';
     const distance = read => robots.length && robots.every(robot => Number.isFinite(read(robot)))
         ? robots.reduce((sum, robot) => sum + read(robot), 0).toLocaleString('en-US') + ' km' : '—';
     document.getElementById('fleet-total').innerHTML = `
@@ -3210,7 +3210,7 @@ const renderGuardCalendar = () => {
     ]);
     const host = document.getElementById('guard-calendar');
     if (!schedule || !DATA.robots.length) {
-        host.innerHTML = `<div class="empty-message">${schedule ? '暂无机器人' : '快照时间无效'}</div>`;
+        host.innerHTML = `<div class="empty-message">${schedule ? '暂无机器人' : '当前时间无效'}</div>`;
         return;
     }
     const { now, first, last, entries } = schedule;
@@ -3251,7 +3251,7 @@ const renderGuardCalendar = () => {
           <div class="gc-track">${blocks.join('') || '<span>暂无排期</span>'}</div>
         </div>`;
     }).join('')}
-        <div class="gc-grid" aria-hidden="true">${ticks.join('')}<i class="gc-now" style="left:${percent(now)}%" title="快照 ${DATA.snapshot.time}"></i></div>
+        <div class="gc-grid" aria-hidden="true">${ticks.join('')}<i class="gc-now" style="left:${percent(now)}%" title="当前时间"></i></div>
       </div>`;
 };
 
