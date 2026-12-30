@@ -739,7 +739,20 @@ button.rv-hbar-row:hover { background: rgba(125,186,227,.11); }
 .cmd-guard.is-empty { flex: 0 0 auto; padding-bottom: 12px; }
 .cmd-guard.is-empty #guard-summary, .cmd-guard.is-empty #guard-total { display: none; }
 .ds-pending, #resources.compact :is(.ds-cmp-head,.ds-cmp-row,.ds-inventory,.ds-note) { display: none; }
+#resources.compact { width: 184px; height: auto; }
+#resources.compact .device-panel { padding: 10px 14px 12px; }
+#resources.compact .cmd-panel-head { margin-inline: -10px; padding: 3px 10px; gap: 6px; }
+#resources.compact .cmd-panel-title h3 { font-size: 18px; letter-spacing: 0.5px; }
+#resources.compact #device-compact { font-size: 13px; }
+#resources.compact .ds-units { grid-template-rows: auto auto; gap: 10px; }
+#resources.compact .ds-unit { display: block; }
+#resources.compact .ds-unit + .ds-unit { padding-top: 8px; }
+#resources.compact .ds-unit-head { flex-direction: column; align-items: flex-start; gap: 4px; }
+#resources.compact .ds-unit-head strong { font-size: 16px; }
+#resources.compact .ds-unit-head span { font-size: 13px; line-height: 1.3; }
+#resources.compact .ds-unit-head span:last-child { margin-left: 0; }
 #resources.compact .ds-pending { display: inline; }
-#resources.compact { height: auto; }
+.cmd-main:has(#resources.compact:not([hidden]))::after { width: 276px; height: 340px; }
+#screen:has(#resources.compact) .edge-right[aria-expanded="true"] { right: 201px; }
 .quality-breakdown button { cursor: pointer; font: inherit; color: inherit; background: none; border: 0; }
 #screen:has(.toolbar-popover.open) #alert-modal[data-kind="inspector"] { right: 560px; }
