@@ -975,11 +975,11 @@ const DATA = {
             timeline: {
                 title: "当前执行：动力站房全域防爆巡检 (R-07)",
                 nodes: [
-                    { time: '09:50', name: '门禁', res: '✓', status: 'safe', pos: '15%', coords: north[0] },
-                    { time: '10:15', name: '配电', res: '接头温升', alertId: 'A-04', status: 'warn', pos: '35%', coords: north[1] },
-                    { time: '10:32', name: '机组', res: '✖ 异响', status: 'danger', pop: true, pos: '55%', coords: north[2], alertId: 'A-01' },
-                    { time: '前往中(ETA 2m)', name: '变压器', res: '当前目标', status: 'active', pos: '75%', coords: north[4] },
-                    { time: '待定', name: '冷凝塔', res: '', status: 'future', pos: '95%', coords: north[11] }
+                    { time: '09:50', name: '门禁', res: '✓', status: 'safe', pos: '15%', coords: north[0], captureMode: '定点巡检', captureDesc: '停靠云台锁定，可见光抓拍门禁状态（EV-09）' },
+                    { time: '10:15', name: '配电', res: '接头温升', alertId: 'A-04', status: 'warn', pos: '35%', coords: north[1], captureMode: '定点巡检', captureDesc: '停靠双光云台锁定，红外测温录像＋热斑取证（EV-10）' },
+                    { time: '10:32', name: '机组', res: '✖ 异响', status: 'danger', pop: true, pos: '55%', coords: north[2], alertId: 'A-01', captureMode: '定点巡检', captureDesc: '停靠云台锁定轴承，声纹听诊＋定点录像取证（EV-12）' },
+                    { time: '前往中(ETA 2m)', name: '变压器', res: '当前目标', status: 'active', pos: '75%', coords: north[4], captureMode: '定点巡检', captureDesc: '预计到达后停靠锁定套管，执行双光红外测温' },
+                    { time: '待定', name: '冷凝塔', res: '', status: 'future', pos: '95%', coords: north[11], captureMode: '定点巡检', captureDesc: '待到达后停靠执行塔体外观可见光拍摄' }
                 ]
             }
         },
@@ -995,9 +995,9 @@ const DATA = {
             timeline: {
                 title: "当前执行：主干道例行安防护卫 (R-12)",
                 nodes: [
-                    { time: '09:00', name: '入口', res: '漏检 1 项', status: 'warn', pos: '25%', coords: south[0] },
-                    { time: '09:15', name: '换热阀', res: '高温警示', status: 'warn', pos: '55%', coords: south[5], alertId: 'A-02' },
-                    { time: '巡航扫描', name: '出入口', res: '前往', status: 'active', pos: '85%', coords: south[12] }
+                    { time: '09:00', name: '入口', res: '漏检 1 项', status: 'warn', pos: '25%', coords: south[0], captureMode: '边巡边检', captureDesc: '行进中广角识别人员安全帽并截取片段（EV-06）；通道占用项未执行' },
+                    { time: '09:15', name: '换热阀', res: '高温警示', status: 'warn', pos: '55%', coords: south[5], alertId: 'A-02', captureMode: '定点巡检', captureDesc: '停靠双光云台锁定法兰，红外测温录像取证（EV-08）' },
+                    { time: '巡航扫描', name: '出入口', res: '前往', status: 'active', pos: '85%', coords: south[12], captureMode: '边巡边检', captureDesc: '行进扫描中，云台连续扫视识别通道占用与违停' }
                 ]
             }
         },
@@ -1013,10 +1013,10 @@ const DATA = {
             timeline: {
                 title: '已完成：B 区管廊挂轨巡检（R-02）',
                 nodes: [
-                    { time: '08:30', name: '管廊入口', res: '✓', status: 'safe', pos: '15%', coords: rail[0] },
-                    { time: '08:48', name: '中段立柱', res: '✓', status: 'safe', pos: '40%', coords: rail[1] },
-                    { time: '10:25', name: '冷媒压力表', res: '失焦待复核', status: 'warn', pos: '66%', coords: rail[2], alertId: 'A-03' },
-                    { time: '10:35', name: '东侧平台', res: '已到达', status: 'safe', pos: '92%', coords: rail[8] }
+                    { time: '08:30', name: '管廊入口', res: '✓', status: 'safe', pos: '15%', coords: rail[0], captureMode: '定点巡检', captureDesc: '挂轨停靠云台拍摄支架外观（EV-03），1 号法兰激光甲烷扫描（EV-04）' },
+                    { time: '08:48', name: '中段立柱', res: '✓', status: 'safe', pos: '40%', coords: rail[1], captureMode: '定点巡检', captureDesc: '挂轨停靠高清拍摄立柱与法兰外观（EV-05）' },
+                    { time: '10:25', name: '冷媒压力表', res: '失焦待复核', status: 'warn', pos: '66%', coords: rail[2], alertId: 'A-03', captureMode: '定点巡检', captureDesc: '挂轨停靠长焦对准表盘读数，因镜头失焦未生成有效录像' },
+                    { time: '10:35', name: '东侧平台', res: '已到达', status: 'safe', pos: '92%', coords: rail[8], captureMode: '定点巡检', captureDesc: '挂轨抵达终点平台完成外观与配电箱巡查' }
                 ]
             }
         }

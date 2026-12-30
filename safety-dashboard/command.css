@@ -671,6 +671,10 @@ button.rv-hbar-row:hover { background: rgba(125,186,227,.11); }
 .rv-tl-node.is-danger { border-left-color: #ff6b6b; }
 .rv-tl-node.is-warn { border-left-color: #fbbf24; }
 .rv-tl-node time { font: 12px var(--font-data); color: #90abc0; }
+.rv-tl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rv-tl-cap { font-size: 12px; color: #9ab7cc; line-height: 1.45; }
+.rv-proc-rule { margin-bottom: 10px; padding: 8px 12px; border-radius: 6px; background: #0f2133; border: 1px solid rgba(125,186,227,.2); font-size: 12px; line-height: 1.5; color: #a9c5d8; }
+.rv-proc-rule b { color: #e2f3ff; }
 
 /* ---- 底部唯一业务主入口 + 跳转反馈条 ---- */
 .rv-footer { position: sticky; bottom: -24px; margin: 18px -24px -24px; padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #0b1826f5; border-top: 1px solid rgba(125,186,227,.22); backdrop-filter: blur(8px); }
