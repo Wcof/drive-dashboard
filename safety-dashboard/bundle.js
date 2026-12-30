@@ -16652,7 +16652,12 @@ void main() {
       const counts = { valid: 0, missed: 0, blocked: 0, unknown: 0, pending: 0 };
       for (const c of cs2) counts[c.outcome]++;
       const future = cs2.filter((c) => c.outcome === "pending").sort((a, b) => a.due.localeCompare(b.due))[0];
-      const tabBody = tab === "events" ? as2.length ? eventRowTable(as2) : '<p class="rv-empty">\u672C\u4EFB\u52A1\u5F53\u524D\u65E0\u672A\u95ED\u73AF\u544A\u8B66\u6216\u9884\u8B66</p>' : tab === "process" ? task?.timeline?.nodes?.length ? `<div class="rv-ev-timeline is-vertical">${task.timeline.nodes.map((n) => `<div class="rv-tl-node is-${n.status === "danger" ? "danger" : n.status === "warn" ? "warn" : "info"}"><time>${esc(n.time)}</time><span><b>${esc(n.name)}</b> ${esc(n.res || "")}</span></div>`).join("")}</div>` : '<p class="rv-empty">\u6682\u65E0\u6267\u884C\u8FC7\u7A0B\u8BB0\u5F55</p>' : cs2.length ? checkTable(cs2) : '<p class="rv-empty">\u8BA1\u5212\u68C0\u67E5\u6E05\u5355\u5C1A\u672A\u63D0\u4F9B</p>';
+      const tabBody = tab === "events" ? as2.length ? eventRowTable(as2) : '<p class="rv-empty">\u672C\u4EFB\u52A1\u5F53\u524D\u65E0\u672A\u95ED\u73AF\u544A\u8B66\u6216\u9884\u8B66</p>' : tab === "process" ? task?.timeline?.nodes?.length ? `<div class="rv-proc-rule">\u53D6\u8BC1\u903B\u8F91\uFF1A<b>\u5B9A\u70B9\u5DE1\u68C0</b>\uFF08\u505C\u9760\u4E91\u53F0\u9501\u5B9A\uFF0C\u8F93\u51FA\u7A33\u5B9A\u5F55\u50CF\uFF0F\u58F0\u7EB9\uFF0F\u70ED\u6210\u50CF\uFF0F\u8868\u8BA1\u6570\u636E\uFF09 \xB7 <b>\u8FB9\u5DE1\u8FB9\u68C0</b>\uFF08\u884C\u8FDB\u4E2D\u5E7F\u89D2\u8FDE\u7EED\u626B\u89C6\uFF0C\u622A\u53D6\u4E8B\u4EF6\u7247\u6BB5\uFF09</div>
+                       <div class="rv-ev-timeline is-vertical">${task.timeline.nodes.map((n) => `<div class="rv-tl-node is-${n.status === "danger" ? "danger" : n.status === "warn" ? "warn" : "info"}">
+                           <div class="rv-tl-head"><time>${esc(n.time)}</time>${n.captureMode ? badge(n.captureMode, n.captureMode === "\u5B9A\u70B9\u5DE1\u68C0" ? "info" : "warn") : ""}</div>
+                           <span><b>${esc(n.name)}</b> ${esc(n.res || "")}</span>
+                           ${n.captureDesc ? `<small class="rv-tl-cap">${esc(n.captureDesc)}</small>` : ""}
+                       </div>`).join("")}</div>` : '<p class="rv-empty">\u6682\u65E0\u6267\u884C\u8FC7\u7A0B\u8BB0\u5F55</p>' : cs2.length ? checkTable(cs2) : '<p class="rv-empty">\u8BA1\u5212\u68C0\u67E5\u6E05\u5355\u5C1A\u672A\u63D0\u4F9B</p>';
       const isUnassigned = p.state === "pending" && !p.robotId;
       return card(
         p.name,
@@ -18677,11 +18682,11 @@ void main() {
         timeline: {
           title: "\u5F53\u524D\u6267\u884C\uFF1A\u52A8\u529B\u7AD9\u623F\u5168\u57DF\u9632\u7206\u5DE1\u68C0 (R-07)",
           nodes: [
-            { time: "09:50", name: "\u95E8\u7981", res: "\u2713", status: "safe", pos: "15%", coords: north[0] },
-            { time: "10:15", name: "\u914D\u7535", res: "\u63A5\u5934\u6E29\u5347", alertId: "A-04", status: "warn", pos: "35%", coords: north[1] },
-            { time: "10:32", name: "\u673A\u7EC4", res: "\u2716 \u5F02\u54CD", status: "danger", pop: true, pos: "55%", coords: north[2], alertId: "A-01" },
-            { time: "\u524D\u5F80\u4E2D(ETA 2m)", name: "\u53D8\u538B\u5668", res: "\u5F53\u524D\u76EE\u6807", status: "active", pos: "75%", coords: north[4] },
-            { time: "\u5F85\u5B9A", name: "\u51B7\u51DD\u5854", res: "", status: "future", pos: "95%", coords: north[11] }
+            { time: "09:50", name: "\u95E8\u7981", res: "\u2713", status: "safe", pos: "15%", coords: north[0], captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u505C\u9760\u4E91\u53F0\u9501\u5B9A\uFF0C\u53EF\u89C1\u5149\u6293\u62CD\u95E8\u7981\u72B6\u6001\uFF08EV-09\uFF09" },
+            { time: "10:15", name: "\u914D\u7535", res: "\u63A5\u5934\u6E29\u5347", alertId: "A-04", status: "warn", pos: "35%", coords: north[1], captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u505C\u9760\u53CC\u5149\u4E91\u53F0\u9501\u5B9A\uFF0C\u7EA2\u5916\u6D4B\u6E29\u5F55\u50CF\uFF0B\u70ED\u6591\u53D6\u8BC1\uFF08EV-10\uFF09" },
+            { time: "10:32", name: "\u673A\u7EC4", res: "\u2716 \u5F02\u54CD", status: "danger", pop: true, pos: "55%", coords: north[2], alertId: "A-01", captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u505C\u9760\u4E91\u53F0\u9501\u5B9A\u8F74\u627F\uFF0C\u58F0\u7EB9\u542C\u8BCA\uFF0B\u5B9A\u70B9\u5F55\u50CF\u53D6\u8BC1\uFF08EV-12\uFF09" },
+            { time: "\u524D\u5F80\u4E2D(ETA 2m)", name: "\u53D8\u538B\u5668", res: "\u5F53\u524D\u76EE\u6807", status: "active", pos: "75%", coords: north[4], captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u9884\u8BA1\u5230\u8FBE\u540E\u505C\u9760\u9501\u5B9A\u5957\u7BA1\uFF0C\u6267\u884C\u53CC\u5149\u7EA2\u5916\u6D4B\u6E29" },
+            { time: "\u5F85\u5B9A", name: "\u51B7\u51DD\u5854", res: "", status: "future", pos: "95%", coords: north[11], captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u5F85\u5230\u8FBE\u540E\u505C\u9760\u6267\u884C\u5854\u4F53\u5916\u89C2\u53EF\u89C1\u5149\u62CD\u6444" }
           ]
         }
       },
@@ -18708,9 +18713,9 @@ void main() {
         timeline: {
           title: "\u5F53\u524D\u6267\u884C\uFF1A\u4E3B\u5E72\u9053\u4F8B\u884C\u5B89\u9632\u62A4\u536B (R-12)",
           nodes: [
-            { time: "09:00", name: "\u5165\u53E3", res: "\u6F0F\u68C0 1 \u9879", status: "warn", pos: "25%", coords: south[0] },
-            { time: "09:15", name: "\u6362\u70ED\u9600", res: "\u9AD8\u6E29\u8B66\u793A", status: "warn", pos: "55%", coords: south[5], alertId: "A-02" },
-            { time: "\u5DE1\u822A\u626B\u63CF", name: "\u51FA\u5165\u53E3", res: "\u524D\u5F80", status: "active", pos: "85%", coords: south[12] }
+            { time: "09:00", name: "\u5165\u53E3", res: "\u6F0F\u68C0 1 \u9879", status: "warn", pos: "25%", coords: south[0], captureMode: "\u8FB9\u5DE1\u8FB9\u68C0", captureDesc: "\u884C\u8FDB\u4E2D\u5E7F\u89D2\u8BC6\u522B\u4EBA\u5458\u5B89\u5168\u5E3D\u5E76\u622A\u53D6\u7247\u6BB5\uFF08EV-06\uFF09\uFF1B\u901A\u9053\u5360\u7528\u9879\u672A\u6267\u884C" },
+            { time: "09:15", name: "\u6362\u70ED\u9600", res: "\u9AD8\u6E29\u8B66\u793A", status: "warn", pos: "55%", coords: south[5], alertId: "A-02", captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u505C\u9760\u53CC\u5149\u4E91\u53F0\u9501\u5B9A\u6CD5\u5170\uFF0C\u7EA2\u5916\u6D4B\u6E29\u5F55\u50CF\u53D6\u8BC1\uFF08EV-08\uFF09" },
+            { time: "\u5DE1\u822A\u626B\u63CF", name: "\u51FA\u5165\u53E3", res: "\u524D\u5F80", status: "active", pos: "85%", coords: south[12], captureMode: "\u8FB9\u5DE1\u8FB9\u68C0", captureDesc: "\u884C\u8FDB\u626B\u63CF\u4E2D\uFF0C\u4E91\u53F0\u8FDE\u7EED\u626B\u89C6\u8BC6\u522B\u901A\u9053\u5360\u7528\u4E0E\u8FDD\u505C" }
           ]
         }
       },
@@ -18737,10 +18742,10 @@ void main() {
         timeline: {
           title: "\u5DF2\u5B8C\u6210\uFF1AB \u533A\u7BA1\u5ECA\u6302\u8F68\u5DE1\u68C0\uFF08R-02\uFF09",
           nodes: [
-            { time: "08:30", name: "\u7BA1\u5ECA\u5165\u53E3", res: "\u2713", status: "safe", pos: "15%", coords: rail[0] },
-            { time: "08:48", name: "\u4E2D\u6BB5\u7ACB\u67F1", res: "\u2713", status: "safe", pos: "40%", coords: rail[1] },
-            { time: "10:25", name: "\u51B7\u5A92\u538B\u529B\u8868", res: "\u5931\u7126\u5F85\u590D\u6838", status: "warn", pos: "66%", coords: rail[2], alertId: "A-03" },
-            { time: "10:35", name: "\u4E1C\u4FA7\u5E73\u53F0", res: "\u5DF2\u5230\u8FBE", status: "safe", pos: "92%", coords: rail[8] }
+            { time: "08:30", name: "\u7BA1\u5ECA\u5165\u53E3", res: "\u2713", status: "safe", pos: "15%", coords: rail[0], captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u6302\u8F68\u505C\u9760\u4E91\u53F0\u62CD\u6444\u652F\u67B6\u5916\u89C2\uFF08EV-03\uFF09\uFF0C1 \u53F7\u6CD5\u5170\u6FC0\u5149\u7532\u70F7\u626B\u63CF\uFF08EV-04\uFF09" },
+            { time: "08:48", name: "\u4E2D\u6BB5\u7ACB\u67F1", res: "\u2713", status: "safe", pos: "40%", coords: rail[1], captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u6302\u8F68\u505C\u9760\u9AD8\u6E05\u62CD\u6444\u7ACB\u67F1\u4E0E\u6CD5\u5170\u5916\u89C2\uFF08EV-05\uFF09" },
+            { time: "10:25", name: "\u51B7\u5A92\u538B\u529B\u8868", res: "\u5931\u7126\u5F85\u590D\u6838", status: "warn", pos: "66%", coords: rail[2], alertId: "A-03", captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u6302\u8F68\u505C\u9760\u957F\u7126\u5BF9\u51C6\u8868\u76D8\u8BFB\u6570\uFF0C\u56E0\u955C\u5934\u5931\u7126\u672A\u751F\u6210\u6709\u6548\u5F55\u50CF" },
+            { time: "10:35", name: "\u4E1C\u4FA7\u5E73\u53F0", res: "\u5DF2\u5230\u8FBE", status: "safe", pos: "92%", coords: rail[8], captureMode: "\u5B9A\u70B9\u5DE1\u68C0", captureDesc: "\u6302\u8F68\u62B5\u8FBE\u7EC8\u70B9\u5E73\u53F0\u5B8C\u6210\u5916\u89C2\u4E0E\u914D\u7535\u7BB1\u5DE1\u67E5" }
           ]
         }
       }

@@ -959,7 +959,12 @@ export function reviewScreen(path, data, features) {
             ? (as.length ? eventRowTable(as) : '<p class="rv-empty">本任务当前无未闭环告警或预警</p>')
             : tab === 'process'
                 ? (task?.timeline?.nodes?.length
-                    ? `<div class="rv-ev-timeline is-vertical">${task.timeline.nodes.map(n => `<div class="rv-tl-node is-${n.status === 'danger' ? 'danger' : n.status === 'warn' ? 'warn' : 'info'}"><time>${esc(n.time)}</time><span><b>${esc(n.name)}</b> ${esc(n.res || '')}</span></div>`).join('')}</div>`
+                    ? `<div class="rv-proc-rule">取证逻辑：<b>定点巡检</b>（停靠云台锁定，输出稳定录像／声纹／热成像／表计数据） · <b>边巡边检</b>（行进中广角连续扫视，截取事件片段）</div>
+                       <div class="rv-ev-timeline is-vertical">${task.timeline.nodes.map(n => `<div class="rv-tl-node is-${n.status === 'danger' ? 'danger' : n.status === 'warn' ? 'warn' : 'info'}">
+                           <div class="rv-tl-head"><time>${esc(n.time)}</time>${n.captureMode ? badge(n.captureMode, n.captureMode === '定点巡检' ? 'info' : 'warn') : ''}</div>
+                           <span><b>${esc(n.name)}</b> ${esc(n.res || '')}</span>
+                           ${n.captureDesc ? `<small class="rv-tl-cap">${esc(n.captureDesc)}</small>` : ''}
+                       </div>`).join('')}</div>`
                     : '<p class="rv-empty">暂无执行过程记录</p>')
                 : (cs.length ? checkTable(cs) : '<p class="rv-empty">计划检查清单尚未提供</p>');
         const isUnassigned = p.state === 'pending' && !p.robotId;
