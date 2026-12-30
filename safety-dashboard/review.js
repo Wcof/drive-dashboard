@@ -31,8 +31,8 @@ function bizAction(label, system, targetPath, params = {}, secondary = []) {
     const secHtml = secondary.filter(Boolean).join('');
     return `<footer class="rv-footer">
         <div class="rv-footer-sec">${secHtml}</div>
-        <button type="button" class="rv-biz-btn" data-biz-jump="${payload}" title="演示环境：点击预览业务系统跳转目标与参数">
-            <span>${esc(label)}</span><small>${esc(system)} · 演示</small><i>↗</i>
+        <button type="button" class="rv-biz-btn" data-biz-jump="${payload}" title="前往 ${esc(system)}">
+            <span>${esc(label)}</span><small>${esc(system)}</small><i>↗</i>
         </button>
     </footer>`;
 }
@@ -211,7 +211,7 @@ function spectrumChart(criteria) {
                     <span>${esc(p.freq)}</span>
                 </div>`).join('')}
         </div>
-        ${criteria.criteriaMissing ? `<p class="rv-gap-note">⚠ 判定依据待补充：当前仅确认 800 Hz 峰值特征，缺少该机组正式声纹异常阈值标准，不将频率值直接当作异常判定门限。</p>` : ''}
+        ${criteria.criteriaMissing ? `<p class="rv-gap-note">⚠ 判定依据待补充：当前已检出 800 Hz 异常峰值特征，暂未配置该机组正式声纹阈值，请结合现场听诊与历史基线复核。</p>` : ''}
     </div>`;
 }
 
@@ -291,7 +291,7 @@ function trendChartSvg(history, { unit = '', threshold = null } = {}) {
             <text x="${W - padR - 2}" y="${Number(y) - 4}" text-anchor="end" fill="#fbbf24" font-size="10">阈值 ${th}${esc(unit)}</text>`;
     }).join('');
     return `<div class="rv-svg-box">
-        <div class="rv-chart-head"><span>同对象同检查项历史趋势（${esc(unit || '数值')}）</span>${history.length === 1 ? '<small>仅 1 条样本，不连线</small>' : ''}</div>
+        <div class="rv-chart-head"><span>同对象同检查项历史趋势（${esc(unit || '数值')}）</span>${history.length === 1 ? '<small>当前仅 1 条历史样本</small>' : ''}</div>
         <svg viewBox="0 0 ${W} ${H}" class="rv-trend-svg" role="img" aria-label="历史趋势图">
             <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
             <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
@@ -341,10 +341,11 @@ function dualTrendSvg(history, precision, unit) {
 }
 
 function scheduleGantt(robots, data) {
+    const dockName = id => data.docks?.find(d => d.id === id)?.name || id;
     const sched = nearbySchedule(data.snapshot.time, [
-        ...data.patrolSchedules.map(p => ({ ...p, kind: 'patrol', label: p.name })),
-        ...data.workTickets.filter(w => w.scheduled).map(w => ({ ...w, kind: 'guard', label: w.name, shared: w.method === 'daily' })),
-        ...data.chargingSchedules.map(c => ({ ...c, kind: 'charge', label: '充电 · ' + c.dockId }))
+        ...data.patrolSchedules.map(p => ({ ...p, kind: 'patrol', label: `巡检任务：${p.name}` })),
+        ...data.workTickets.filter(w => w.scheduled).map(w => ({ ...w, kind: 'guard', label: `看护任务：${w.name}`, shared: w.method === 'daily' })),
+        ...data.chargingSchedules.map(c => ({ ...c, kind: 'charge', label: `充电：${dockName(c.dockId)}` }))
     ]);
     if (!sched) return '';
     const { now, first, last, entries } = sched;
@@ -355,7 +356,7 @@ function scheduleGantt(robots, data) {
     }
     return `<div class="rv-chart-box rv-gantt">
         <div class="rv-chart-head">
-            <span>近期占用日程（${clock(first)}–${clock(last)} · 快照 ${esc(data.snapshot.time)}）</span>
+            <span>近期占用日程（${clock(first)}–${clock(last)}）</span>
             <div class="rv-chart-legend">
                 <span><i style="background:var(--command-cyan)"></i>巡检</span>
                 <span><i style="background:var(--accent-titan)"></i>看护</span>
@@ -388,7 +389,7 @@ function scheduleGantt(robots, data) {
                         <div class="gc-track">${blocks || '<span class="rv-gc-empty">当前时段无排期</span>'}</div>
                     </div>`;
                 }).join('')}
-                <div class="gc-grid" aria-hidden="true">${ticks.join('')}<i class="gc-now" style="left:${pct(now).toFixed(2)}%" title="快照 ${esc(data.snapshot.time)}"></i></div>
+                <div class="gc-grid" aria-hidden="true">${ticks.join('')}<i class="gc-now" style="left:${pct(now).toFixed(2)}%" title="当前时间"></i></div>
             </div>
         </div>
     </div>`;
@@ -416,7 +417,7 @@ export function reviewScreen(path, data, features) {
     const taskChecks = p => checks.filter(c => c.scheduleId === p.id);
 
     const screen = (title, desc, html, target, kind = 'report') => ({ title, desc, html, target, kind, side: kind === 'inspector' });
-    const report = (title, desc, html) => screen(title, date + '　·　' + desc, html, null, 'report');
+    const report = (title, desc, html) => screen(title, desc, html, null, 'report');
     const card = (title, desc, html, target) => screen(title, desc, html, target, 'inspector');
     const evidence = (title, desc, html, target) => screen(title, desc, html, target, 'evidence');
 
@@ -480,7 +481,7 @@ export function reviewScreen(path, data, features) {
         });
         return report(
             '有效巡检率分析',
-            `${from}–${time}　·　按应检时间归组（缺口优先）`,
+            `${range === 'recent' ? '最近 4 小时' : '今日'}　·　按应检时间归组（缺口优先）`,
             `<div class="rv-kpi-strip">
                 <div class="rv-kpi is-primary"><strong>${percent(valid, rows.length)}</strong><span>有效巡检率（有效 ${valid} / 到期 ${rows.length}）</span></div>
                 <div class="rv-kpi is-warn"><strong>${rows.filter(c => c.outcome === 'missed').length}</strong><span>漏检（无执行）</span></div>
@@ -531,7 +532,7 @@ export function reviewScreen(path, data, features) {
             : [{ label: id === all ? '当前范围结果分布' : taskName(id), total: baseRows.length, counts, rightText: `${baseRows.length} 项` }];
         return report(
             isGapView ? '待补检与核验' : (id === all ? '巡检检查记录' : taskName(id) + ' · 检查记录'),
-            `${from}–${time}　·　共 ${rows.length} 项`,
+            `${range === 'recent' ? '最近 4 小时' : '今日'}　·　共 ${rows.length} 项`,
             `${tabs({ all: '全部', due: '已到期', gaps: '有缺口', missed: '漏检', blocked: '不可检', pending: '待检' }, filter, f => ref(id, f))}
             ${stackedBarChart(chartRows, { empty: '当前范围暂无缺口项' })}
             ${checkTable(rows)}
@@ -589,7 +590,7 @@ export function reviewScreen(path, data, features) {
                     : r.online === true
         );
         const roster = rs => table(
-            ['车辆', '车型', '状态', '电量', '当前占用（静态）', '调度判断'],
+            ['车辆', '车型', '状态', '电量', '当前任务', '调度判断'],
             rs.map(r => {
                 const occ = [
                     r.taskId && data.tasks[r.taskId]?.taskName,
@@ -610,9 +611,9 @@ export function reviewScreen(path, data, features) {
             `${fleetLabels[id] || '全部'}机器人`,
             `在册 ${data.robots.length} 台　·　在线 ${summaryData.online}　·　执行中 ${summaryData.executing}　·　可调度 ${summaryData.ready}`,
             `${tabs(fleetLabels, id, k => 'fleet/' + k)}
-            ${scheduleGantt(rows.length ? rows : data.robots, data)}
+            ${rows.length ? scheduleGantt(rows, data) : ''}
             ${roster(rows)}
-            ${id === 'ready' && !rows.length ? `<details class="rv-details"><summary>查看全车占用日程与原因</summary>${roster(data.robots)}</details>` : ''}
+            ${id === 'ready' && !rows.length ? `<details class="rv-details"><summary>查看全车占用日程与原因</summary>${scheduleGantt(data.robots, data)}${roster(data.robots)}</details>` : ''}
             ${bizAction('进入调度台', '机器人调度台', '/dispatch/fleet', { date, filter: id })}`
         );
     }
@@ -772,7 +773,7 @@ export function reviewScreen(path, data, features) {
                ])}`;
         return card(
             c.name,
-            `${c.id}　·　${date}　·　${status(c)}`,
+            `${c.id}　·　${status(c)}`,
             `${tabs({ result: '本次结果', history: '历史趋势' }, tab, k => `check/${c.id}/${k}`)}
             ${body}
             ${bizAction('进入巡检检查', '巡检检查详情', '/inspection/check-detail', { checkId: c.id, scheduleId: c.scheduleId, date }, [locateBtn(pointId(c))])}`,
@@ -810,7 +811,7 @@ export function reviewScreen(path, data, features) {
         const row = (name, s) => [name, s?.time || '时间待核', Number.isFinite(s?.value) ? `${s.value.toFixed(item.precision)} ${s.unit}` : '缺数据', badge(s?.quality === 'valid' ? '有效' : '待核', s?.quality === 'valid' ? 'safe' : 'warn')];
         return card(
             `${unit.name} · ${item.metric}`,
-            `${date}　·　${filter} 双源对比`,
+            `${filter} 双源对比`,
             `<div class="rv-chart-box">
                 <div class="rv-chart-head"><span>远端 vs 机器人双值对比</span><b>偏差 ${esc(diff.reason || `${diff.delta > 0 ? '+' : ''}${diff.delta} ${diff.unit}`)}</b></div>
                 <div class="rv-dual-bars">
@@ -820,7 +821,7 @@ export function reviewScreen(path, data, features) {
             </div>
             ${dualTrendSvg(item.history, item.precision, item.remote?.unit || '')}
             ${table(['来源', '采样时间', '采样值', '质量'], [row('远端 · ' + filter, item.remote), row('机器人', item.robot)])}
-            ${fields([['偏差（机器人减远端）', esc(diff.reason || `${diff.delta > 0 ? '+' : ''}${diff.delta} ${diff.unit}`)], ['判定阈值', '未提供（仅展示数值偏差，不下超限结论）']])}
+            ${fields([['偏差（机器人减远端）', esc(diff.reason || `${diff.delta > 0 ? '+' : ''}${diff.delta} ${diff.unit}`)], ['判定阈值', '暂未配置阈值（当前仅作双源偏差比对）']])}
             ${bizAction('进入装置监测', '装置监测与比对', '/process/monitor', { unitId: unit.id, system: filter, metric: item.metric, date })}`
         );
     }
@@ -832,9 +833,9 @@ export function reviewScreen(path, data, features) {
         const planState = time < s.window.slice(0, 5) ? '待执行' : time >= s.window.slice(-5) ? '时段已结束' : '充电时段内';
         return card(
             `充电安排 · ${s.robotId}`,
-            `${s.window}　·　${date}`,
+            `今日　·　${s.window}`,
             `${scheduleGantt(data.robots.filter(r => r.id === s.robotId), data)}
-            ${fields([['车辆', esc(s.robotId)], ['充电站点', esc(s.dockId)], ['计划时段', esc(s.window)], ['当前状态', badge(planState, planState === '充电时段内' ? 'safe' : 'info')], ['充电曲线', '实时充电功率未接入（不画虚构曲线）']])}
+            ${fields([['车辆', esc(s.robotId)], ['充电站点', esc(s.dockId)], ['计划时段', esc(s.window)], ['当前状态', badge(planState, planState === '充电时段内' ? 'safe' : 'info')], ['充电功率', '暂无实时功率数据']])}
             ${bizAction('进入充电管理', '充电站与补能管理', '/charging/schedule', { robotId: s.robotId, dockId: s.dockId, window: s.window, date }, [locateBtn(s.dockId)])}`,
             s.dockId
         );
@@ -872,7 +873,7 @@ export function reviewScreen(path, data, features) {
             ? `<div class="rv-video-shell" data-video-player="${esc(alertItem.id)}">
                 <div class="rv-video-stage">
                     <canvas class="rv-video-canvas" width="640" height="360"></canvas>
-                    <span class="rv-video-demo-tag">演示视频 · 模拟回放</span>
+                    <span class="rv-video-demo-tag">演示视频</span>
                     <button type="button" class="rv-video-bigplay" data-v-play aria-label="播放事件视频">▶</button>
                 </div>
                 <div class="rv-video-controls">
@@ -893,7 +894,7 @@ export function reviewScreen(path, data, features) {
             : `<div class="rv-video-gap">
                 <div class="rv-video-gap-icon">🎬</div>
                 <strong>${vid.status === 'none' ? '无相关现场视频' : '视频证据缺口（未生成有效录像）'}</strong>
-                <p>${esc(vid.reason || '当前事件尚未接入录像片段，已保留实测与规则判据供核验。')}</p>
+                <p>${esc(vid.reason || '当前事件未关联现场录像片段，请结合右侧实测数据与判定依据核查。')}</p>
                 <div class="rv-video-gap-meta"><span>来源机位：${esc(vid.camera || '—')}</span><span>采集时间：${esc(vid.capturedAt || alertItem.time)}</span></div>
                 ${vid.status === 'missing' ? `<button type="button" class="rv-sec-btn" data-v-retry>重试拉取录像</button>` : ''}
             </div>`;
@@ -908,7 +909,7 @@ export function reviewScreen(path, data, features) {
         const canLocate = Boolean(locateTarget && (alertItem.coords || features.some(f => f.id === locateTarget && f.coords)));
         return evidence(
             alertItem.defect,
-            `${badge(typeLabel, eType === 'warning' ? 'warn' : 'danger')} ${badge(lvlLabel, alertItem.level === 'danger' ? 'danger' : alertItem.level === 'warn' ? 'warn' : 'info')} ${badge(alertItem.state || '状态待核', 'neutral')} <span>${esc(alertItem.id)}</span> <time>${date} ${esc(alertItem.time)}</time>`,
+            `${badge(typeLabel, eType === 'warning' ? 'warn' : 'danger')} ${badge(lvlLabel, alertItem.level === 'danger' ? 'danger' : alertItem.level === 'warn' ? 'warn' : 'info')} ${badge(alertItem.state || '状态待核', 'neutral')} <span>${esc(alertItem.id)}</span> <time>今日 ${esc(alertItem.time)}</time>`,
             `<div class="rv-evidence-grid">
                 <div class="rv-evidence-left">${videoPane}</div>
                 <div class="rv-evidence-right">
@@ -1073,7 +1074,7 @@ export function reviewScreen(path, data, features) {
                         unit: activeCheck.unit
                     })
                     : `<div class="rv-conclusion-card"><span>${esc(activeCheck.name)} · 本次结论</span><strong>${esc(activeCheck.conclusion || status(activeCheck))}</strong><small>实测：${esc(measuredLabel(activeCheck))} · 标准：${esc(activeCheck.standard || '待补充')}</small></div>`)
-                : `<p class="rv-empty">当前所选对象（${esc(selectedObj?.name || selectedObjId || '未指定')}）暂无本次检查记录（未取证）</p>`}
+                : `<p class="rv-empty">当前所选对象（${esc(selectedObj?.name || selectedObjId || '未指定')}）暂无本次检查记录</p>`}
                ${section('该点对象检查结果矩阵', table(['对象', '方法', '实测', '判定标准', '结论', '时间'], matrixRows))}`;
         return card(
             item.name,
@@ -1103,7 +1104,7 @@ export function reviewScreen(path, data, features) {
                 ['并行看护', esc(guards.map(w => `${w.name}（${w.workLevel || w.window}）`).join('、') || '无')],
                 ['里程统计', `今日 ${item.dayKm ?? '—'} km · 累计 ${item.totalKm?.toLocaleString('en-US') || '待核'} km`]
             ])}
-            <p class="rv-hint">远程驾驶与云台控制请在业务系统控制台执行，大屏不提供直接控制操作。</p>
+            <p class="rv-hint">远程驾驶与云台控制请通过下方入口前往远程控制台操作。</p>
             ${bizAction('进入调度台', '机器人调度台', '/dispatch/robot', { robotId: id, date }, [
                 locateBtn(id),
                 `<button type="button" class="rv-sec-btn" data-biz-jump="${esc(JSON.stringify({ label: '进入远程控制', system: '机器人远程控制台', targetPath: '/remote-control', params: { robotId: id } }))}">进入远程控制 ↗</button>`
@@ -1136,7 +1137,7 @@ export function reviewScreen(path, data, features) {
                 ${badge(exec?.verification || '待核验', exec?.verification?.includes('已核验') ? 'safe' : 'warn')}
             </div>
             <div class="rv-chart-box">
-                <div class="rv-chart-head"><span>计划 vs 实际看护时间轴（截止 ${esc(time)}）</span></div>
+                <div class="rv-chart-head"><span>计划 vs 实际看护时间轴</span></div>
                 <div class="rv-work-tl">
                     <div><span>计划时段</span><div class="rv-pbar"><i style="width:100%;background:#38bdf8"></i></div><b>${esc(ps)}–${esc(pe)}</b></div>
                     <div><span>实际看护</span><div class="rv-pbar"><i style="margin-left:${actualLeft.toFixed(1)}%;width:${actualWidth.toFixed(1)}%;background:#f59e0b"></i></div><b>${esc(actualLabel)}</b></div>
@@ -1165,7 +1166,7 @@ export function reviewScreen(path, data, features) {
                     ${item.statusHistory.map(h => `<div class="rv-ribbon-item is-${h.online ? 'normal' : 'danger'}"><b>${h.online ? '在线' : '离线'}</b><small>${esc(h.time)}</small></div>`).join('')}
                 </div>
             </div>`
-            : `<p class="rv-empty">在线状态历史采样未接入，暂不绘制状态时间带（以下仅展示最近上报信息与当前事件）。</p>`;
+            : `<p class="rv-empty">暂无该设备近期在线历史采样记录，以下展示最近一次上报状态。</p>`;
         return card(
             item.name,
             `${id}　·　${isOffline ? '离线' : '在线'}`,

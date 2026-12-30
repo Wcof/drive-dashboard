@@ -15794,8 +15794,8 @@ void main() {
     const secHtml = secondary.filter(Boolean).join("");
     return `<footer class="rv-footer">
         <div class="rv-footer-sec">${secHtml}</div>
-        <button type="button" class="rv-biz-btn" data-biz-jump="${payload}" title="\u6F14\u793A\u73AF\u5883\uFF1A\u70B9\u51FB\u9884\u89C8\u4E1A\u52A1\u7CFB\u7EDF\u8DF3\u8F6C\u76EE\u6807\u4E0E\u53C2\u6570">
-            <span>${esc(label)}</span><small>${esc(system)} \xB7 \u6F14\u793A</small><i>\u2197</i>
+        <button type="button" class="rv-biz-btn" data-biz-jump="${payload}" title="\u524D\u5F80 ${esc(system)}">
+            <span>${esc(label)}</span><small>${esc(system)}</small><i>\u2197</i>
         </button>
     </footer>`;
   }
@@ -15964,7 +15964,7 @@ void main() {
                     <span>${esc(p.freq)}</span>
                 </div>`).join("")}
         </div>
-        ${criteria.criteriaMissing ? `<p class="rv-gap-note">\u26A0 \u5224\u5B9A\u4F9D\u636E\u5F85\u8865\u5145\uFF1A\u5F53\u524D\u4EC5\u786E\u8BA4 800 Hz \u5CF0\u503C\u7279\u5F81\uFF0C\u7F3A\u5C11\u8BE5\u673A\u7EC4\u6B63\u5F0F\u58F0\u7EB9\u5F02\u5E38\u9608\u503C\u6807\u51C6\uFF0C\u4E0D\u5C06\u9891\u7387\u503C\u76F4\u63A5\u5F53\u4F5C\u5F02\u5E38\u5224\u5B9A\u95E8\u9650\u3002</p>` : ""}
+        ${criteria.criteriaMissing ? `<p class="rv-gap-note">\u26A0 \u5224\u5B9A\u4F9D\u636E\u5F85\u8865\u5145\uFF1A\u5F53\u524D\u5DF2\u68C0\u51FA 800 Hz \u5F02\u5E38\u5CF0\u503C\u7279\u5F81\uFF0C\u6682\u672A\u914D\u7F6E\u8BE5\u673A\u7EC4\u6B63\u5F0F\u58F0\u7EB9\u9608\u503C\uFF0C\u8BF7\u7ED3\u5408\u73B0\u573A\u542C\u8BCA\u4E0E\u5386\u53F2\u57FA\u7EBF\u590D\u6838\u3002</p>` : ""}
     </div>`;
   }
   function sensorLineChartSvg(series, { title = "\u4F20\u611F\u5668\u5B9E\u65F6\u66F2\u7EBF", unit = "", threshold = null, warnThreshold = null, alarmThreshold = null } = {}) {
@@ -16041,7 +16041,7 @@ void main() {
             <text x="${W - padR - 2}" y="${Number(y) - 4}" text-anchor="end" fill="#fbbf24" font-size="10">\u9608\u503C ${th2}${esc(unit)}</text>`;
     }).join("");
     return `<div class="rv-svg-box">
-        <div class="rv-chart-head"><span>\u540C\u5BF9\u8C61\u540C\u68C0\u67E5\u9879\u5386\u53F2\u8D8B\u52BF\uFF08${esc(unit || "\u6570\u503C")}\uFF09</span>${history.length === 1 ? "<small>\u4EC5 1 \u6761\u6837\u672C\uFF0C\u4E0D\u8FDE\u7EBF</small>" : ""}</div>
+        <div class="rv-chart-head"><span>\u540C\u5BF9\u8C61\u540C\u68C0\u67E5\u9879\u5386\u53F2\u8D8B\u52BF\uFF08${esc(unit || "\u6570\u503C")}\uFF09</span>${history.length === 1 ? "<small>\u5F53\u524D\u4EC5 1 \u6761\u5386\u53F2\u6837\u672C</small>" : ""}</div>
         <svg viewBox="0 0 ${W} ${H}" class="rv-trend-svg" role="img" aria-label="\u5386\u53F2\u8D8B\u52BF\u56FE">
             <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
             <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
@@ -16089,10 +16089,11 @@ void main() {
     </div>`;
   }
   function scheduleGantt(robots, data) {
+    const dockName = (id2) => data.docks?.find((d) => d.id === id2)?.name || id2;
     const sched = nearbySchedule(data.snapshot.time, [
-      ...data.patrolSchedules.map((p) => ({ ...p, kind: "patrol", label: p.name })),
-      ...data.workTickets.filter((w) => w.scheduled).map((w) => ({ ...w, kind: "guard", label: w.name, shared: w.method === "daily" })),
-      ...data.chargingSchedules.map((c) => ({ ...c, kind: "charge", label: "\u5145\u7535 \xB7 " + c.dockId }))
+      ...data.patrolSchedules.map((p) => ({ ...p, kind: "patrol", label: `\u5DE1\u68C0\u4EFB\u52A1\uFF1A${p.name}` })),
+      ...data.workTickets.filter((w) => w.scheduled).map((w) => ({ ...w, kind: "guard", label: `\u770B\u62A4\u4EFB\u52A1\uFF1A${w.name}`, shared: w.method === "daily" })),
+      ...data.chargingSchedules.map((c) => ({ ...c, kind: "charge", label: `\u5145\u7535\uFF1A${dockName(c.dockId)}` }))
     ]);
     if (!sched) return "";
     const { now, first, last, entries } = sched;
@@ -16103,7 +16104,7 @@ void main() {
     }
     return `<div class="rv-chart-box rv-gantt">
         <div class="rv-chart-head">
-            <span>\u8FD1\u671F\u5360\u7528\u65E5\u7A0B\uFF08${clock(first)}\u2013${clock(last)} \xB7 \u5FEB\u7167 ${esc(data.snapshot.time)}\uFF09</span>
+            <span>\u8FD1\u671F\u5360\u7528\u65E5\u7A0B\uFF08${clock(first)}\u2013${clock(last)}\uFF09</span>
             <div class="rv-chart-legend">
                 <span><i style="background:var(--command-cyan)"></i>\u5DE1\u68C0</span>
                 <span><i style="background:var(--accent-titan)"></i>\u770B\u62A4</span>
@@ -16136,7 +16137,7 @@ void main() {
                         <div class="gc-track">${blocks || '<span class="rv-gc-empty">\u5F53\u524D\u65F6\u6BB5\u65E0\u6392\u671F</span>'}</div>
                     </div>`;
     }).join("")}
-                <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${pct(now).toFixed(2)}%" title="\u5FEB\u7167 ${esc(data.snapshot.time)}"></i></div>
+                <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${pct(now).toFixed(2)}%" title="\u5F53\u524D\u65F6\u95F4"></i></div>
             </div>
         </div>
     </div>`;
@@ -16161,7 +16162,7 @@ void main() {
     const ref = (p2, f = all, h = hour) => ["checks", p2, f, range, h].join("/");
     const taskChecks = (p2) => checks.filter((c) => c.scheduleId === p2.id);
     const screen = (title, desc, html, target, kind = "report") => ({ title, desc, html, target, kind, side: kind === "inspector" });
-    const report = (title, desc, html) => screen(title, date + "\u3000\xB7\u3000" + desc, html, null, "report");
+    const report = (title, desc, html) => screen(title, desc, html, null, "report");
     const card = (title, desc, html, target) => screen(title, desc, html, target, "inspector");
     const evidence = (title, desc, html, target) => screen(title, desc, html, target, "evidence");
     const measuredLabel = (c) => {
@@ -16219,7 +16220,7 @@ void main() {
       });
       return report(
         "\u6709\u6548\u5DE1\u68C0\u7387\u5206\u6790",
-        `${from}\u2013${time}\u3000\xB7\u3000\u6309\u5E94\u68C0\u65F6\u95F4\u5F52\u7EC4\uFF08\u7F3A\u53E3\u4F18\u5148\uFF09`,
+        `${range === "recent" ? "\u6700\u8FD1 4 \u5C0F\u65F6" : "\u4ECA\u65E5"}\u3000\xB7\u3000\u6309\u5E94\u68C0\u65F6\u95F4\u5F52\u7EC4\uFF08\u7F3A\u53E3\u4F18\u5148\uFF09`,
         `<div class="rv-kpi-strip">
                 <div class="rv-kpi is-primary"><strong>${percent(valid, rows.length)}</strong><span>\u6709\u6548\u5DE1\u68C0\u7387\uFF08\u6709\u6548 ${valid} / \u5230\u671F ${rows.length}\uFF09</span></div>
                 <div class="rv-kpi is-warn"><strong>${rows.filter((c) => c.outcome === "missed").length}</strong><span>\u6F0F\u68C0\uFF08\u65E0\u6267\u884C\uFF09</span></div>
@@ -16266,7 +16267,7 @@ void main() {
       }) : [{ label: id2 === all ? "\u5F53\u524D\u8303\u56F4\u7ED3\u679C\u5206\u5E03" : taskName(id2), total: baseRows.length, counts, rightText: `${baseRows.length} \u9879` }];
       return report(
         isGapView ? "\u5F85\u8865\u68C0\u4E0E\u6838\u9A8C" : id2 === all ? "\u5DE1\u68C0\u68C0\u67E5\u8BB0\u5F55" : taskName(id2) + " \xB7 \u68C0\u67E5\u8BB0\u5F55",
-        `${from}\u2013${time}\u3000\xB7\u3000\u5171 ${rows.length} \u9879`,
+        `${range === "recent" ? "\u6700\u8FD1 4 \u5C0F\u65F6" : "\u4ECA\u65E5"}\u3000\xB7\u3000\u5171 ${rows.length} \u9879`,
         `${tabs({ all: "\u5168\u90E8", due: "\u5DF2\u5230\u671F", gaps: "\u6709\u7F3A\u53E3", missed: "\u6F0F\u68C0", blocked: "\u4E0D\u53EF\u68C0", pending: "\u5F85\u68C0" }, filter, (f) => ref(id2, f))}
             ${stackedBarChart(chartRows, { empty: "\u5F53\u524D\u8303\u56F4\u6682\u65E0\u7F3A\u53E3\u9879" })}
             ${checkTable(rows)}
@@ -16318,7 +16319,7 @@ void main() {
         (r) => id2 === "ready" ? fleetSummary([r], data.workTickets, plans).ready : id2 === "executing" ? robotState(r) === "executing" : r.online === true
       );
       const roster = (rs2) => table(
-        ["\u8F66\u8F86", "\u8F66\u578B", "\u72B6\u6001", "\u7535\u91CF", "\u5F53\u524D\u5360\u7528\uFF08\u9759\u6001\uFF09", "\u8C03\u5EA6\u5224\u65AD"],
+        ["\u8F66\u8F86", "\u8F66\u578B", "\u72B6\u6001", "\u7535\u91CF", "\u5F53\u524D\u4EFB\u52A1", "\u8C03\u5EA6\u5224\u65AD"],
         rs2.map((r) => {
           const occ = [
             r.taskId && data.tasks[r.taskId]?.taskName,
@@ -16339,9 +16340,9 @@ void main() {
         `${fleetLabels[id2] || "\u5168\u90E8"}\u673A\u5668\u4EBA`,
         `\u5728\u518C ${data.robots.length} \u53F0\u3000\xB7\u3000\u5728\u7EBF ${summaryData.online}\u3000\xB7\u3000\u6267\u884C\u4E2D ${summaryData.executing}\u3000\xB7\u3000\u53EF\u8C03\u5EA6 ${summaryData.ready}`,
         `${tabs(fleetLabels, id2, (k) => "fleet/" + k)}
-            ${scheduleGantt(rows.length ? rows : data.robots, data)}
+            ${rows.length ? scheduleGantt(rows, data) : ""}
             ${roster(rows)}
-            ${id2 === "ready" && !rows.length ? `<details class="rv-details"><summary>\u67E5\u770B\u5168\u8F66\u5360\u7528\u65E5\u7A0B\u4E0E\u539F\u56E0</summary>${roster(data.robots)}</details>` : ""}
+            ${id2 === "ready" && !rows.length ? `<details class="rv-details"><summary>\u67E5\u770B\u5168\u8F66\u5360\u7528\u65E5\u7A0B\u4E0E\u539F\u56E0</summary>${scheduleGantt(data.robots, data)}${roster(data.robots)}</details>` : ""}
             ${bizAction("\u8FDB\u5165\u8C03\u5EA6\u53F0", "\u673A\u5668\u4EBA\u8C03\u5EA6\u53F0", "/dispatch/fleet", { date, filter: id2 })}`
       );
     }
@@ -16490,7 +16491,7 @@ void main() {
       ])}`;
       return card(
         c.name,
-        `${c.id}\u3000\xB7\u3000${date}\u3000\xB7\u3000${status(c)}`,
+        `${c.id}\u3000\xB7\u3000${status(c)}`,
         `${tabs({ result: "\u672C\u6B21\u7ED3\u679C", history: "\u5386\u53F2\u8D8B\u52BF" }, tab, (k) => `check/${c.id}/${k}`)}
             ${body}
             ${bizAction("\u8FDB\u5165\u5DE1\u68C0\u68C0\u67E5", "\u5DE1\u68C0\u68C0\u67E5\u8BE6\u60C5", "/inspection/check-detail", { checkId: c.id, scheduleId: c.scheduleId, date }, [locateBtn(pointId(c))])}`,
@@ -16527,7 +16528,7 @@ void main() {
       const row = (name, s29) => [name, s29?.time || "\u65F6\u95F4\u5F85\u6838", Number.isFinite(s29?.value) ? `${s29.value.toFixed(item2.precision)} ${s29.unit}` : "\u7F3A\u6570\u636E", badge(s29?.quality === "valid" ? "\u6709\u6548" : "\u5F85\u6838", s29?.quality === "valid" ? "safe" : "warn")];
       return card(
         `${unit.name} \xB7 ${item2.metric}`,
-        `${date}\u3000\xB7\u3000${filter} \u53CC\u6E90\u5BF9\u6BD4`,
+        `${filter} \u53CC\u6E90\u5BF9\u6BD4`,
         `<div class="rv-chart-box">
                 <div class="rv-chart-head"><span>\u8FDC\u7AEF vs \u673A\u5668\u4EBA\u53CC\u503C\u5BF9\u6BD4</span><b>\u504F\u5DEE ${esc(diff.reason || `${diff.delta > 0 ? "+" : ""}${diff.delta} ${diff.unit}`)}</b></div>
                 <div class="rv-dual-bars">
@@ -16537,7 +16538,7 @@ void main() {
             </div>
             ${dualTrendSvg(item2.history, item2.precision, item2.remote?.unit || "")}
             ${table(["\u6765\u6E90", "\u91C7\u6837\u65F6\u95F4", "\u91C7\u6837\u503C", "\u8D28\u91CF"], [row("\u8FDC\u7AEF \xB7 " + filter, item2.remote), row("\u673A\u5668\u4EBA", item2.robot)])}
-            ${fields([["\u504F\u5DEE\uFF08\u673A\u5668\u4EBA\u51CF\u8FDC\u7AEF\uFF09", esc(diff.reason || `${diff.delta > 0 ? "+" : ""}${diff.delta} ${diff.unit}`)], ["\u5224\u5B9A\u9608\u503C", "\u672A\u63D0\u4F9B\uFF08\u4EC5\u5C55\u793A\u6570\u503C\u504F\u5DEE\uFF0C\u4E0D\u4E0B\u8D85\u9650\u7ED3\u8BBA\uFF09"]])}
+            ${fields([["\u504F\u5DEE\uFF08\u673A\u5668\u4EBA\u51CF\u8FDC\u7AEF\uFF09", esc(diff.reason || `${diff.delta > 0 ? "+" : ""}${diff.delta} ${diff.unit}`)], ["\u5224\u5B9A\u9608\u503C", "\u6682\u672A\u914D\u7F6E\u9608\u503C\uFF08\u5F53\u524D\u4EC5\u4F5C\u53CC\u6E90\u504F\u5DEE\u6BD4\u5BF9\uFF09"]])}
             ${bizAction("\u8FDB\u5165\u88C5\u7F6E\u76D1\u6D4B", "\u88C5\u7F6E\u76D1\u6D4B\u4E0E\u6BD4\u5BF9", "/process/monitor", { unitId: unit.id, system: filter, metric: item2.metric, date })}`
       );
     }
@@ -16547,9 +16548,9 @@ void main() {
       const planState = time < s29.window.slice(0, 5) ? "\u5F85\u6267\u884C" : time >= s29.window.slice(-5) ? "\u65F6\u6BB5\u5DF2\u7ED3\u675F" : "\u5145\u7535\u65F6\u6BB5\u5185";
       return card(
         `\u5145\u7535\u5B89\u6392 \xB7 ${s29.robotId}`,
-        `${s29.window}\u3000\xB7\u3000${date}`,
+        `\u4ECA\u65E5\u3000\xB7\u3000${s29.window}`,
         `${scheduleGantt(data.robots.filter((r) => r.id === s29.robotId), data)}
-            ${fields([["\u8F66\u8F86", esc(s29.robotId)], ["\u5145\u7535\u7AD9\u70B9", esc(s29.dockId)], ["\u8BA1\u5212\u65F6\u6BB5", esc(s29.window)], ["\u5F53\u524D\u72B6\u6001", badge(planState, planState === "\u5145\u7535\u65F6\u6BB5\u5185" ? "safe" : "info")], ["\u5145\u7535\u66F2\u7EBF", "\u5B9E\u65F6\u5145\u7535\u529F\u7387\u672A\u63A5\u5165\uFF08\u4E0D\u753B\u865A\u6784\u66F2\u7EBF\uFF09"]])}
+            ${fields([["\u8F66\u8F86", esc(s29.robotId)], ["\u5145\u7535\u7AD9\u70B9", esc(s29.dockId)], ["\u8BA1\u5212\u65F6\u6BB5", esc(s29.window)], ["\u5F53\u524D\u72B6\u6001", badge(planState, planState === "\u5145\u7535\u65F6\u6BB5\u5185" ? "safe" : "info")], ["\u5145\u7535\u529F\u7387", "\u6682\u65E0\u5B9E\u65F6\u529F\u7387\u6570\u636E"]])}
             ${bizAction("\u8FDB\u5165\u5145\u7535\u7BA1\u7406", "\u5145\u7535\u7AD9\u4E0E\u8865\u80FD\u7BA1\u7406", "/charging/schedule", { robotId: s29.robotId, dockId: s29.dockId, window: s29.window, date }, [locateBtn(s29.dockId)])}`,
         s29.dockId
       );
@@ -16576,7 +16577,7 @@ void main() {
       const videoPane = vid.status === "ready" ? `<div class="rv-video-shell" data-video-player="${esc(alertItem.id)}">
                 <div class="rv-video-stage">
                     <canvas class="rv-video-canvas" width="640" height="360"></canvas>
-                    <span class="rv-video-demo-tag">\u6F14\u793A\u89C6\u9891 \xB7 \u6A21\u62DF\u56DE\u653E</span>
+                    <span class="rv-video-demo-tag">\u6F14\u793A\u89C6\u9891</span>
                     <button type="button" class="rv-video-bigplay" data-v-play aria-label="\u64AD\u653E\u4E8B\u4EF6\u89C6\u9891">\u25B6</button>
                 </div>
                 <div class="rv-video-controls">
@@ -16596,7 +16597,7 @@ void main() {
             </div>` : `<div class="rv-video-gap">
                 <div class="rv-video-gap-icon">\u{1F3AC}</div>
                 <strong>${vid.status === "none" ? "\u65E0\u76F8\u5173\u73B0\u573A\u89C6\u9891" : "\u89C6\u9891\u8BC1\u636E\u7F3A\u53E3\uFF08\u672A\u751F\u6210\u6709\u6548\u5F55\u50CF\uFF09"}</strong>
-                <p>${esc(vid.reason || "\u5F53\u524D\u4E8B\u4EF6\u5C1A\u672A\u63A5\u5165\u5F55\u50CF\u7247\u6BB5\uFF0C\u5DF2\u4FDD\u7559\u5B9E\u6D4B\u4E0E\u89C4\u5219\u5224\u636E\u4F9B\u6838\u9A8C\u3002")}</p>
+                <p>${esc(vid.reason || "\u5F53\u524D\u4E8B\u4EF6\u672A\u5173\u8054\u73B0\u573A\u5F55\u50CF\u7247\u6BB5\uFF0C\u8BF7\u7ED3\u5408\u53F3\u4FA7\u5B9E\u6D4B\u6570\u636E\u4E0E\u5224\u5B9A\u4F9D\u636E\u6838\u67E5\u3002")}</p>
                 <div class="rv-video-gap-meta"><span>\u6765\u6E90\u673A\u4F4D\uFF1A${esc(vid.camera || "\u2014")}</span><span>\u91C7\u96C6\u65F6\u95F4\uFF1A${esc(vid.capturedAt || alertItem.time)}</span></div>
                 ${vid.status === "missing" ? `<button type="button" class="rv-sec-btn" data-v-retry>\u91CD\u8BD5\u62C9\u53D6\u5F55\u50CF</button>` : ""}
             </div>`;
@@ -16607,7 +16608,7 @@ void main() {
       const canLocate = Boolean(locateTarget && (alertItem.coords || features.some((f) => f.id === locateTarget && f.coords)));
       return evidence(
         alertItem.defect,
-        `${badge(typeLabel, eType === "warning" ? "warn" : "danger")} ${badge(lvlLabel, alertItem.level === "danger" ? "danger" : alertItem.level === "warn" ? "warn" : "info")} ${badge(alertItem.state || "\u72B6\u6001\u5F85\u6838", "neutral")} <span>${esc(alertItem.id)}</span> <time>${date} ${esc(alertItem.time)}</time>`,
+        `${badge(typeLabel, eType === "warning" ? "warn" : "danger")} ${badge(lvlLabel, alertItem.level === "danger" ? "danger" : alertItem.level === "warn" ? "warn" : "info")} ${badge(alertItem.state || "\u72B6\u6001\u5F85\u6838", "neutral")} <span>${esc(alertItem.id)}</span> <time>\u4ECA\u65E5 ${esc(alertItem.time)}</time>`,
         `<div class="rv-evidence-grid">
                 <div class="rv-evidence-left">${videoPane}</div>
                 <div class="rv-evidence-right">
@@ -16741,7 +16742,7 @@ void main() {
         min: Array.isArray(activeCheck.threshold) ? Math.floor(activeCheck.threshold[0] * 0.85) : 0,
         max: Math.ceil(Math.max(activeCheck.measured, Array.isArray(activeCheck.threshold) ? activeCheck.threshold[1] : activeCheck.threshold) * 1.25),
         unit: activeCheck.unit
-      }) : `<div class="rv-conclusion-card"><span>${esc(activeCheck.name)} \xB7 \u672C\u6B21\u7ED3\u8BBA</span><strong>${esc(activeCheck.conclusion || status(activeCheck))}</strong><small>\u5B9E\u6D4B\uFF1A${esc(measuredLabel(activeCheck))} \xB7 \u6807\u51C6\uFF1A${esc(activeCheck.standard || "\u5F85\u8865\u5145")}</small></div>` : `<p class="rv-empty">\u5F53\u524D\u6240\u9009\u5BF9\u8C61\uFF08${esc(selectedObj?.name || selectedObjId || "\u672A\u6307\u5B9A")}\uFF09\u6682\u65E0\u672C\u6B21\u68C0\u67E5\u8BB0\u5F55\uFF08\u672A\u53D6\u8BC1\uFF09</p>`}
+      }) : `<div class="rv-conclusion-card"><span>${esc(activeCheck.name)} \xB7 \u672C\u6B21\u7ED3\u8BBA</span><strong>${esc(activeCheck.conclusion || status(activeCheck))}</strong><small>\u5B9E\u6D4B\uFF1A${esc(measuredLabel(activeCheck))} \xB7 \u6807\u51C6\uFF1A${esc(activeCheck.standard || "\u5F85\u8865\u5145")}</small></div>` : `<p class="rv-empty">\u5F53\u524D\u6240\u9009\u5BF9\u8C61\uFF08${esc(selectedObj?.name || selectedObjId || "\u672A\u6307\u5B9A")}\uFF09\u6682\u65E0\u672C\u6B21\u68C0\u67E5\u8BB0\u5F55</p>`}
                ${section("\u8BE5\u70B9\u5BF9\u8C61\u68C0\u67E5\u7ED3\u679C\u77E9\u9635", table(["\u5BF9\u8C61", "\u65B9\u6CD5", "\u5B9E\u6D4B", "\u5224\u5B9A\u6807\u51C6", "\u7ED3\u8BBA", "\u65F6\u95F4"], matrixRows))}`;
       return card(
         item.name,
@@ -16769,7 +16770,7 @@ void main() {
           ["\u5E76\u884C\u770B\u62A4", esc(guards.map((w) => `${w.name}\uFF08${w.workLevel || w.window}\uFF09`).join("\u3001") || "\u65E0")],
           ["\u91CC\u7A0B\u7EDF\u8BA1", `\u4ECA\u65E5 ${item.dayKm ?? "\u2014"} km \xB7 \u7D2F\u8BA1 ${item.totalKm?.toLocaleString("en-US") || "\u5F85\u6838"} km`]
         ])}
-            <p class="rv-hint">\u8FDC\u7A0B\u9A7E\u9A76\u4E0E\u4E91\u53F0\u63A7\u5236\u8BF7\u5728\u4E1A\u52A1\u7CFB\u7EDF\u63A7\u5236\u53F0\u6267\u884C\uFF0C\u5927\u5C4F\u4E0D\u63D0\u4F9B\u76F4\u63A5\u63A7\u5236\u64CD\u4F5C\u3002</p>
+            <p class="rv-hint">\u8FDC\u7A0B\u9A7E\u9A76\u4E0E\u4E91\u53F0\u63A7\u5236\u8BF7\u901A\u8FC7\u4E0B\u65B9\u5165\u53E3\u524D\u5F80\u8FDC\u7A0B\u63A7\u5236\u53F0\u64CD\u4F5C\u3002</p>
             ${bizAction("\u8FDB\u5165\u8C03\u5EA6\u53F0", "\u673A\u5668\u4EBA\u8C03\u5EA6\u53F0", "/dispatch/robot", { robotId: id2, date }, [
           locateBtn(id2),
           `<button type="button" class="rv-sec-btn" data-biz-jump="${esc(JSON.stringify({ label: "\u8FDB\u5165\u8FDC\u7A0B\u63A7\u5236", system: "\u673A\u5668\u4EBA\u8FDC\u7A0B\u63A7\u5236\u53F0", targetPath: "/remote-control", params: { robotId: id2 } }))}">\u8FDB\u5165\u8FDC\u7A0B\u63A7\u5236 \u2197</button>`
@@ -16800,7 +16801,7 @@ void main() {
                 ${badge(exec?.verification || "\u5F85\u6838\u9A8C", exec?.verification?.includes("\u5DF2\u6838\u9A8C") ? "safe" : "warn")}
             </div>
             <div class="rv-chart-box">
-                <div class="rv-chart-head"><span>\u8BA1\u5212 vs \u5B9E\u9645\u770B\u62A4\u65F6\u95F4\u8F74\uFF08\u622A\u6B62 ${esc(time)}\uFF09</span></div>
+                <div class="rv-chart-head"><span>\u8BA1\u5212 vs \u5B9E\u9645\u770B\u62A4\u65F6\u95F4\u8F74</span></div>
                 <div class="rv-work-tl">
                     <div><span>\u8BA1\u5212\u65F6\u6BB5</span><div class="rv-pbar"><i style="width:100%;background:#38bdf8"></i></div><b>${esc(ps2)}\u2013${esc(pe)}</b></div>
                     <div><span>\u5B9E\u9645\u770B\u62A4</span><div class="rv-pbar"><i style="margin-left:${actualLeft.toFixed(1)}%;width:${actualWidth.toFixed(1)}%;background:#f59e0b"></i></div><b>${esc(actualLabel)}</b></div>
@@ -16825,7 +16826,7 @@ void main() {
                 <div class="rv-ribbon">
                     ${item.statusHistory.map((h) => `<div class="rv-ribbon-item is-${h.online ? "normal" : "danger"}"><b>${h.online ? "\u5728\u7EBF" : "\u79BB\u7EBF"}</b><small>${esc(h.time)}</small></div>`).join("")}
                 </div>
-            </div>` : `<p class="rv-empty">\u5728\u7EBF\u72B6\u6001\u5386\u53F2\u91C7\u6837\u672A\u63A5\u5165\uFF0C\u6682\u4E0D\u7ED8\u5236\u72B6\u6001\u65F6\u95F4\u5E26\uFF08\u4EE5\u4E0B\u4EC5\u5C55\u793A\u6700\u8FD1\u4E0A\u62A5\u4FE1\u606F\u4E0E\u5F53\u524D\u4E8B\u4EF6\uFF09\u3002</p>`;
+            </div>` : `<p class="rv-empty">\u6682\u65E0\u8BE5\u8BBE\u5907\u8FD1\u671F\u5728\u7EBF\u5386\u53F2\u91C7\u6837\u8BB0\u5F55\uFF0C\u4EE5\u4E0B\u5C55\u793A\u6700\u8FD1\u4E00\u6B21\u4E0A\u62A5\u72B6\u6001\u3002</p>`;
       return card(
         item.name,
         `${id2}\u3000\xB7\u3000${isOffline ? "\u79BB\u7EBF" : "\u5728\u7EBF"}`,
@@ -19967,7 +19968,7 @@ void main() {
       eviResult = a.eviResult;
       eviClass = a.eviClass;
       bgImg = a.bgImg;
-      eviRobotEl.innerText = `${DATA.tasks[a.taskId] ? DATA.tasks[a.taskId].bot : ""} | ${a.time} (\u5386\u53F2\u5F02\u5E38\u5FEB\u7167)`;
+      eviRobotEl.innerText = `${DATA.tasks[a.taskId] ? DATA.tasks[a.taskId].bot : ""} | ${a.time} (\u5386\u53F2\u5F02\u5E38\u8BB0\u5F55)`;
       titleBadge = "\u8BC1\u636E\u56DE\u67E5";
     } else {
       const t = DATA.tasks[state.currentTaskId];
@@ -20466,7 +20467,7 @@ void main() {
       <div class="bjt-body">
         <p>\u76EE\u6807\u64CD\u4F5C\uFF1A<b>${info.label}</b>\u3000\xB7\u3000\u76EE\u6807\u8DEF\u5F84\uFF1A<code>${fullUrl}</code></p>
         ${paramPairs ? `<p class="bjt-params">\u643A\u5E26\u53C2\u6570\uFF1A${paramPairs}</p>` : ""}
-        <p class="bjt-note">\u5F53\u524D\u4E3A\u79BB\u7EBF\uFF0F\u6F14\u793A\u73AF\u5883\uFF0C\u771F\u5B9E\u4E1A\u52A1\u7CFB\u7EDF\u57DF\u540D\u4E0E\u7EDF\u4E00\u767B\u5F55\u5C1A\u672A\u63A5\u901A\uFF1B\u5DF2\u4FDD\u7559\u5927\u5C4F\u5F53\u524D\u89C6\u56FE\uFF0C\u4E0D\u81EA\u52A8\u4FEE\u6539\u6216\u95ED\u73AF\u4E8B\u4EF6\u72B6\u6001\u3002</p>
+        <p class="bjt-note">\u5F53\u524D\u73AF\u5883\u5C1A\u672A\u914D\u7F6E\u4E1A\u52A1\u7CFB\u7EDF\u5730\u5740\uFF0C\u5DF2\u4FDD\u7559\u5927\u5C4F\u5F53\u524D\u89C6\u56FE\u4E0E\u7B5B\u9009\u72B6\u6001\u3002</p>
       </div>`;
     toast.hidden = false;
     toast.querySelector(".bjt-close").onclick = () => {
@@ -20581,7 +20582,7 @@ void main() {
       const ss2 = String(curSec % 60).padStart(2, "0");
       ctx.fillStyle = "#e5f3ff";
       ctx.font = "12px monospace";
-      ctx.fillText(`${DATA.snapshot.date}  ${hh2}:${mm2}:${ss2}  |  ${vid.camera}`, 14, 21);
+      ctx.fillText(`${formatShortDate(/* @__PURE__ */ new Date())}  ${hh2}:${mm2}:${ss2}  |  ${vid.camera}`, 14, 21);
       ctx.fillStyle = playing ? "#4ade80" : "#fbbf24";
       ctx.fillText(playing ? "\u25CF PLAY" : "\u275A\u275A PAUSED", W - 88, 21);
       if (timeEl) timeEl.textContent = `${fmt(currentTime)} / ${fmt(duration)}`;
@@ -20709,7 +20710,7 @@ void main() {
     const retryBtn = detailBody.querySelector("[data-v-retry]");
     if (retryBtn) {
       retryBtn.onclick = () => {
-        retryBtn.textContent = "\u79BB\u7EBF\uFF0F\u6F14\u793A\u73AF\u5883\u65E0\u6CD5\u53D1\u8D77\u62C9\u53D6\u8BF7\u6C42\uFF08\u8BC1\u636E\u7F3A\u53E3\u672A\u6539\u53D8\uFF09";
+        retryBtn.textContent = "\u5F53\u524D\u6682\u65E0\u6CD5\u8FDE\u63A5\u5F55\u50CF\u670D\u52A1\uFF0C\u8BF7\u5728\u4E1A\u52A1\u7CFB\u7EDF\u4E2D\u6838\u67E5";
         retryBtn.disabled = true;
       };
     }
@@ -20931,7 +20932,7 @@ void main() {
     const robots = DATA.robots;
     const types = [...new Set(robots.map((r) => r.robotType))];
     const typeNote = types.length > 1 ? types.map((t) => t + " " + robots.filter((r) => r.robotType === t).length).join(" \xB7 ") : "";
-    document.querySelector(".schedule-heading").lastChild.textContent = (typeNote ? typeNote + "\u3000" : "") + "\u8FD1\u671F\u65E5\u7A0B \xB7 " + DATA.snapshot.time;
+    document.querySelector(".schedule-heading").lastChild.textContent = (typeNote ? typeNote + "\u3000" : "") + "\u8FD1\u671F\u65E5\u7A0B";
     const distance = (read) => robots.length && robots.every((robot) => Number.isFinite(read(robot))) ? robots.reduce((sum, robot) => sum + read(robot), 0).toLocaleString("en-US") + " km" : "\u2014";
     document.getElementById("fleet-total").innerHTML = `
       <button data-review="fleet/online">\u5728\u7EBF <b>${fleet.online} / ${robots.length}</b></button>
@@ -20955,7 +20956,7 @@ void main() {
     ]);
     const host = document.getElementById("guard-calendar");
     if (!schedule || !DATA.robots.length) {
-      host.innerHTML = `<div class="empty-message">${schedule ? "\u6682\u65E0\u673A\u5668\u4EBA" : "\u5FEB\u7167\u65F6\u95F4\u65E0\u6548"}</div>`;
+      host.innerHTML = `<div class="empty-message">${schedule ? "\u6682\u65E0\u673A\u5668\u4EBA" : "\u5F53\u524D\u65F6\u95F4\u65E0\u6548"}</div>`;
       return;
     }
     const { now, first, last, entries } = schedule;
@@ -20996,7 +20997,7 @@ void main() {
           <div class="gc-track">${blocks.join("") || "<span>\u6682\u65E0\u6392\u671F</span>"}</div>
         </div>`;
     }).join("")}
-        <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${percent2(now)}%" title="\u5FEB\u7167 ${DATA.snapshot.time}"></i></div>
+        <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${percent2(now)}%" title="\u5F53\u524D\u65F6\u95F4"></i></div>
       </div>`;
   };
   var renderQuality = (quality) => {

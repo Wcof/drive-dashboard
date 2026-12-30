@@ -108,7 +108,7 @@ test("Audit 05, 07, 11, 13: dynamic guard progress, honest AP band, coordinate-l
   assert.doesNotMatch(w01.html, /width:64%/);
 
   const ap = reviewScreen("item/AP-C3", data, features);
-  assert.match(ap.html, /在线状态历史采样未接入/);
+  assert.match(ap.html, /暂无该设备近期在线历史采样记录/);
   assert.doesNotMatch(ap.html, /09:30/);
 
   const a09 = reviewScreen("item/A-09", data, features);
