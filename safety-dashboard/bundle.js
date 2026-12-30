@@ -9,9 +9,9 @@
       throw err = [e], e;
     }
   };
-  var __export = (target, all) => {
-    for (var name in all)
-      __defProp(target, name, { get: all[name], enumerable: true });
+  var __export = (target, all2) => {
+    for (var name in all2)
+      __defProp(target, name, { get: all2[name], enumerable: true });
   };
 
   // safety-dashboard/site-model.js
@@ -126,18 +126,28 @@
       switch (feature.kind) {
         case "work":
           return (layers.work || layers.zones) && (layers.workStatus === "all" || feature.state === layers.workStatus);
-        case "route":
-          return layers.route;
+        case "route": {
+          if (!layers.route) return false;
+          if (layers.routeRail === false && feature.driveType === "\u6302\u8F68") return false;
+          return true;
+        }
         case "robot":
           return layers.robots;
         case "dock":
           return layers.docks;
-        case "alert":
-          return layers.alerts;
+        case "alert": {
+          if (!layers.alerts) return false;
+          if (layers.alertLevels && feature.level && layers.alertLevels[feature.level] === false) return false;
+          return true;
+        }
         case "ap":
           return layers.aps && layers.pointAreas[feature.area];
-        case "point":
-          return layers.points && layers.pointAreas[feature.area];
+        case "point": {
+          if (!layers.points || !layers.pointAreas[feature.area]) return false;
+          if (layers.routePast === false && feature.reached) return false;
+          if (layers.routeNext === false && !feature.reached) return false;
+          return true;
+        }
         default:
           return false;
       }
@@ -151,14 +161,18 @@
       (item) => [
         item.id,
         item.name,
+        item.defect,
         item.ticketNo,
+        item.workType,
+        item.workLevel,
         item.point?.name,
         item.pointId,
         item.robot,
         item.bot,
         item.areaName,
+        item.loc,
         item.parkingId,
-        ...(item.objects || []).flatMap((object) => [object.id, object.name])
+        ...(item.objects || []).flatMap((object) => [object.id, object.name, object.method])
       ].some((field) => field?.toLowerCase().includes(query2))
     );
   }
@@ -15738,7 +15752,10 @@ void main() {
     const critical = open.filter((a) => a.level === "danger");
     const others = open.filter((a) => a.level !== "danger");
     const dispatched = open.filter((a) => a.state === "\u5DF2\u53D1\u5355\u5904\u7F6E").length;
-    return { open: [...critical, ...others], critical, others, dispatched };
+    const ordered = [...critical, ...others];
+    const alarms = ordered.filter((a) => (a.eventType || "alarm") === "alarm");
+    const warnings = ordered.filter((a) => a.eventType === "warning");
+    return { open: ordered, critical, others, dispatched, alarms, warnings };
   }
   function compareSamples(item) {
     const { remote, robot } = item;
@@ -15748,6 +15765,1103 @@ void main() {
     if (!remote.unit || remote.unit !== robot.unit) return { reason: "\u5355\u4F4D\u4E0D\u7B26" };
     const delta = Number((robot.value - remote.value).toFixed(item.precision ?? 2));
     return { delta, unit: remote.unit === "%" ? "\u767E\u5206\u70B9" : remote.unit };
+  }
+
+  // safety-dashboard/review.js
+  init_site_model();
+  var outcomes = { valid: "\u6709\u6548", missed: "\u6F0F\u68C0", blocked: "\u4E0D\u53EF\u68C0", unknown: "\u5F85\u6838", pending: "\u5F85\u68C0" };
+  var outcomeColors = { valid: "#4ade80", missed: "#fbbf24", blocked: "#f87171", unknown: "#94a3b8", pending: "#475569" };
+  var fleetLabels = { online: "\u5728\u7EBF", executing: "\u6267\u884C\u4E2D", ready: "\u53EF\u8C03\u5EA6" };
+  var planLabels = { all: "\u5168\u90E8", unassigned: "\u5F85\u5206\u914D", ...PATROL_STATUS };
+  var levelLabels = { danger: "\u4E25\u91CD", warn: "\u8B66\u544A", info: "\u63D0\u793A" };
+  var eventTypeLabels = { alarm: "\u544A\u8B66", warning: "\u9884\u8B66" };
+  var all = "all";
+  var esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+  var link = (path, label, active = false) => `<button type="button" class="rv-link" data-review="${esc(path)}"${active ? ' aria-current="true"' : ""}>${label}</button>`;
+  var cell = (label, value) => `<div><dt>${label}</dt><dd>${value ?? "\u2014"}</dd></div>`;
+  var fields = (pairs) => `<dl class="rv-fields">${pairs.map((pair) => cell(...pair)).join("")}</dl>`;
+  var table = (headers, rows, empty = "\u5F53\u524D\u6761\u4EF6\u4E0B\u6682\u65E0\u8BB0\u5F55") => rows.length ? `<table class="rv-table"><thead><tr>${headers.map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((value) => `<td>${value ?? "\u2014"}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p class="rv-empty">${empty}</p>`;
+  var section = (title, content, extra = "") => `<section class="rv-section"><div class="rv-sec-head"><h4>${title}</h4>${extra}</div>${content}</section>`;
+  var tabs = (labels, value, href) => `<div class="rv-tabs" role="tablist">${Object.entries(labels).map(([id2, label]) => link(href(id2), label, value === id2)).join("")}</div>`;
+  var percent = (num, den) => den ? Math.round(num / den * 1e3) / 10 + "%" : "\u2014";
+  var dateMinutes = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+  var clock = (min) => [Math.floor(min / 60), min % 60].map((n) => String(n).padStart(2, "0")).join(":");
+  var badge = (text, tone = "neutral") => `<span class="rv-badge is-${tone}">${esc(text)}</span>`;
+  var eventTypeOf = (a) => a.eventType === "warning" ? "warning" : "alarm";
+  function bizAction(label, system, targetPath, params = {}, secondary = []) {
+    const cleanParams = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== void 0 && v !== null && v !== ""));
+    const payload = esc(JSON.stringify({ label, system, targetPath, params: cleanParams }));
+    const secHtml = secondary.filter(Boolean).join("");
+    return `<footer class="rv-footer">
+        <div class="rv-footer-sec">${secHtml}</div>
+        <button type="button" class="rv-biz-btn" data-biz-jump="${payload}" title="\u6F14\u793A\u73AF\u5883\uFF1A\u70B9\u51FB\u9884\u89C8\u4E1A\u52A1\u7CFB\u7EDF\u8DF3\u8F6C\u76EE\u6807\u4E0E\u53C2\u6570">
+            <span>${esc(label)}</span><small>${esc(system)} \xB7 \u6F14\u793A</small><i>\u2197</i>
+        </button>
+    </footer>`;
+  }
+  var locateBtn = (targetId, label = "\u5730\u56FE\u5B9A\u4F4D", hasCoords = true) => targetId && hasCoords ? `<button type="button" class="rv-sec-btn" data-map-locate="${esc(targetId)}">${esc(label)}</button>` : "";
+  function videoKind(a) {
+    if (a.video?.status === "ready") return a.video.demo ? "demo" : "real";
+    if (a.video?.status === "missing") return "missing";
+    return "none";
+  }
+  function videoBadge(a) {
+    const k = videoKind(a);
+    if (k === "real") return badge("\u{1F3A5} \u5B9E\u5F55\u89C6\u9891", "safe");
+    if (k === "demo") return badge("\u{1F3AC} \u6F14\u793A\u56DE\u653E", "info");
+    if (k === "missing") return badge("\u7F3A\u89C6\u9891", "warn");
+    return badge("\u65E0\u89C6\u9891", "muted");
+  }
+  function dispatchBadge(r, data) {
+    const st = robotState(r);
+    if (st === "offline") return badge("\u79BB\u7EBF\u4E0D\u53EF\u8C03\u5EA6", "danger");
+    if (st === "fault") return badge("\u6545\u969C\u4E0D\u53EF\u8C03\u5EA6", "danger");
+    if (st === "charging") return badge("\u5145\u7535\u4E2D", "info");
+    if (st === "unknown") return badge("\u72B6\u6001\u5F85\u6838", "muted");
+    if (fleetSummary([r], data.workTickets, data.patrolSchedules).ready) return badge("\u53EF\u8C03\u5EA6", "safe");
+    if (st === "executing") return badge("\u6267\u884C\u5360\u7528\u4E2D", "warn");
+    return badge("\u6682\u4E0D\u53EF\u8C03\u5EA6", "muted");
+  }
+  function stackedBarChart(rows, { empty = "\u6682\u65E0\u7EDF\u8BA1\u6570\u636E" } = {}) {
+    if (!rows.length) return `<p class="rv-empty">${empty}</p>`;
+    const maxTotal = Math.max(1, ...rows.map((r) => r.total));
+    const legend = ["valid", "missed", "blocked", "unknown", "pending"].filter((k) => rows.some((r) => r.counts[k] > 0)).map((k) => `<span><i style="background:${outcomeColors[k]}"></i>${outcomes[k]}</span>`).join("");
+    return `<div class="rv-chart-box">
+        <div class="rv-chart-legend">${legend}</div>
+        <div class="rv-hbar-list">
+            ${rows.map((r) => {
+      const segs = ["valid", "missed", "blocked", "unknown", "pending"].map((k) => {
+        const n = r.counts[k] || 0;
+        if (!n) return "";
+        const w = (n / maxTotal * 100).toFixed(2);
+        return `<span class="rv-hbar-seg" style="width:${w}%;background:${outcomeColors[k]}" title="${outcomes[k]} ${n} \u9879"></span>`;
+      }).join("");
+      const actionAttr = r.review ? ` data-review="${esc(r.review)}"` : "";
+      const tag = r.review ? "button" : "div";
+      return `<${tag}${r.review ? ' type="button"' : ""} class="rv-hbar-row${r.active ? " is-active" : ""}"${actionAttr}>
+                    <span class="rv-hbar-label" title="${esc(r.label)}">${esc(r.label)}</span>
+                    <span class="rv-hbar-track">${segs || '<span class="rv-hbar-empty">\u6E05\u5355\u672A\u63D0\u4F9B</span>'}</span>
+                    <span class="rv-hbar-val">${esc(r.rightText)}</span>
+                </${tag}>`;
+    }).join("")}
+        </div>
+    </div>`;
+  }
+  function hourlyHistogram(items, selectedHour, hrefFn) {
+    const hourSet = new Set(items.map((a) => a.time?.slice(0, 2)).filter(Boolean));
+    const hours = hourSet.size ? [...hourSet].sort() : ["08", "09", "10"];
+    const buckets = hours.map((h) => {
+      const matched = items.filter((a) => a.time?.startsWith(h + ":"));
+      return {
+        hour: h,
+        alarms: matched.filter((a) => eventTypeOf(a) === "alarm").length,
+        warnings: matched.filter((a) => eventTypeOf(a) === "warning").length,
+        total: matched.length
+      };
+    });
+    const maxVal = Math.max(1, ...buckets.map((b) => b.total));
+    return `<div class="rv-chart-box rv-hist-box">
+        <div class="rv-chart-head">
+            <span>\u6309\u5C0F\u65F6\u4E8B\u4EF6\u5206\u5E03\uFF08\u5F53\u524D\u7B5B\u9009\u8303\u56F4\uFF0C\u70B9\u51FB\u67F1\u4F53\u7B5B\u9009\u65F6\u6BB5\uFF09</span>
+            <div class="rv-chart-legend">
+                <span><i style="background:#ff6b6b"></i>\u544A\u8B66</span>
+                <span><i style="background:#fbbf24"></i>\u9884\u8B66</span>
+            </div>
+        </div>
+        <div class="rv-hist-bars" style="grid-template-columns:repeat(${buckets.length}, 1fr)">
+            ${buckets.map((b) => {
+      const active = selectedHour === b.hour;
+      const aH = Math.round(b.alarms / maxVal * 76);
+      const wH = Math.round(b.warnings / maxVal * 76);
+      return `<button type="button" class="rv-hist-col${active ? " is-active" : ""}" data-review="${esc(hrefFn(active ? all : b.hour))}" title="${b.hour}:00 \u5171 ${b.total} \u8D77\uFF08\u544A\u8B66 ${b.alarms} \xB7 \u9884\u8B66 ${b.warnings}\uFF09">
+                    <span class="rv-hist-count">${b.total || ""}</span>
+                    <span class="rv-hist-stack">
+                        ${b.warnings ? `<i style="height:${wH}px;background:#fbbf24"></i>` : ""}
+                        ${b.alarms ? `<i style="height:${aH}px;background:#ff6b6b"></i>` : ""}
+                    </span>
+                    <span class="rv-hist-axis">${b.hour}:00</span>
+                </button>`;
+    }).join("")}
+        </div>
+    </div>`;
+  }
+  function numericCriteriaChart(criteria) {
+    const {
+      measured,
+      threshold,
+      warnThreshold,
+      alarmThreshold,
+      baseline,
+      min = 0,
+      max = 100,
+      unit = "",
+      comparator = "\u2264"
+    } = criteria;
+    const isRange = Array.isArray(threshold) && threshold.length === 2;
+    const hasTiers = Number.isFinite(warnThreshold) && Number.isFinite(alarmThreshold);
+    const span = Math.max(1, max - min);
+    const pct = (v) => Math.max(0, Math.min(100, (v - min) / span * 100)).toFixed(1);
+    let standardLabel = "\u672A\u63D0\u4F9B";
+    let tone = "safe";
+    let trackZones = "";
+    let limitLines = "";
+    if (isRange) {
+      const [lo2, hi2] = threshold;
+      standardLabel = `${lo2}\u2013${hi2} ${esc(unit)}`;
+      tone = measured < lo2 || measured > hi2 ? "danger" : "safe";
+      trackZones = `<div class="rv-gauge-safe" style="left:${pct(lo2)}%;width:${(Number(pct(hi2)) - Number(pct(lo2))).toFixed(1)}%"></div>`;
+      limitLines = `<div class="rv-gauge-limit" style="left:${pct(lo2)}%"><span>\u4E0B\u9650 ${lo2}</span></div>
+            <div class="rv-gauge-limit" style="left:${pct(hi2)}%"><span>\u4E0A\u9650 ${hi2}</span></div>`;
+    } else if (hasTiers) {
+      standardLabel = `\u9884\u8B66 \u2265 ${warnThreshold} \xB7 \u544A\u8B66 \u2265 ${alarmThreshold} ${esc(unit)}`;
+      tone = measured >= alarmThreshold ? "danger" : measured >= warnThreshold ? "warn" : "safe";
+      trackZones = `<div class="rv-gauge-safe" style="left:0;width:${pct(warnThreshold)}%"></div>
+            <div class="rv-gauge-warn-band" style="left:${pct(warnThreshold)}%;width:${(Number(pct(alarmThreshold)) - Number(pct(warnThreshold))).toFixed(1)}%"></div>`;
+      limitLines = `<div class="rv-gauge-limit" style="left:${pct(warnThreshold)}%"><span>\u9884\u8B66 ${warnThreshold}</span></div>
+            <div class="rv-gauge-limit is-alarm" style="left:${pct(alarmThreshold)}%"><span>\u544A\u8B66 ${alarmThreshold}</span></div>`;
+    } else if (Number.isFinite(threshold)) {
+      const strictLess = comparator === "<";
+      standardLabel = `${strictLess ? "<" : "\u2264"} ${threshold} ${esc(unit)}`;
+      const triggered = strictLess ? measured >= threshold : measured > threshold;
+      tone = triggered ? "danger" : "safe";
+      trackZones = `<div class="rv-gauge-safe" style="left:0;width:${pct(threshold)}%"></div>`;
+      limitLines = `<div class="rv-gauge-limit" style="left:${pct(threshold)}%"><span>\u9608\u503C ${threshold}</span></div>`;
+    }
+    return `<div class="rv-gauge">
+        <div class="rv-gauge-nums">
+            <div><span>\u5B9E\u6D4B\u503C</span><strong class="is-${tone}">${measured} ${esc(unit)}</strong></div>
+            <div><span>\u5224\u5B9A\u6807\u51C6</span><b>${standardLabel}</b></div>
+            ${Number.isFinite(baseline) ? `<div><span>\u4E0A\u6B21\u57FA\u51C6</span><b>${baseline} ${esc(unit)}</b></div>` : ""}
+        </div>
+        <div class="rv-gauge-track">
+            ${trackZones}
+            ${limitLines}
+            ${Number.isFinite(baseline) ? `<div class="rv-gauge-base" style="left:${pct(baseline)}%" title="\u4E0A\u6B21 ${baseline} ${esc(unit)}"></div>` : ""}
+            <div class="rv-gauge-fill is-${tone}" style="width:${pct(measured)}%"></div>
+            <div class="rv-gauge-pin is-${tone}" style="left:${pct(measured)}%"></div>
+        </div>
+        <div class="rv-gauge-scale"><span>${min} ${esc(unit)}</span><span>${max} ${esc(unit)}</span></div>
+    </div>`;
+  }
+  function spectrumChart(criteria) {
+    const points = criteria.spectrum || [];
+    const maxV = Math.max(100, ...points.map((p) => Math.max(p.base, p.cur)));
+    return `<div class="rv-spectrum">
+        <div class="rv-chart-head">
+            <span>\u58F0\u8C31\u80FD\u91CF\u5BF9\u6BD4\uFF08\u672C\u6B21 vs \u6628\u65E5\u57FA\u7EBF\uFF09</span>
+            <div class="rv-chart-legend">
+                <span><i style="background:#57c7e8"></i>\u6628\u65E5\u57FA\u7EBF</span>
+                <span><i style="background:#ff6b6b"></i>\u672C\u6B21\u5CF0\u503C</span>
+            </div>
+        </div>
+        <div class="rv-spec-bars">
+            ${points.map((p) => `
+                <div class="rv-spec-col${p.peak ? " is-peak" : ""}">
+                    <div class="rv-spec-pair">
+                        <i class="is-base" style="height:${Math.round(p.base / maxV * 88)}px" title="\u57FA\u7EBF ${p.base} dB"></i>
+                        <i class="is-cur" style="height:${Math.round(p.cur / maxV * 88)}px" title="\u672C\u6B21 ${p.cur} dB"></i>
+                    </div>
+                    <span>${esc(p.freq)}</span>
+                </div>`).join("")}
+        </div>
+        ${criteria.criteriaMissing ? `<p class="rv-gap-note">\u26A0 \u5224\u5B9A\u4F9D\u636E\u5F85\u8865\u5145\uFF1A\u5F53\u524D\u4EC5\u786E\u8BA4 800 Hz \u5CF0\u503C\u7279\u5F81\uFF0C\u7F3A\u5C11\u8BE5\u673A\u7EC4\u6B63\u5F0F\u58F0\u7EB9\u5F02\u5E38\u9608\u503C\u6807\u51C6\uFF0C\u4E0D\u5C06\u9891\u7387\u503C\u76F4\u63A5\u5F53\u4F5C\u5F02\u5E38\u5224\u5B9A\u95E8\u9650\u3002</p>` : ""}
+    </div>`;
+  }
+  function sensorLineChartSvg(series, { title = "\u4F20\u611F\u5668\u5B9E\u65F6\u66F2\u7EBF", unit = "", threshold = null, warnThreshold = null, alarmThreshold = null } = {}) {
+    if (!series?.length) return "";
+    const W = 440, H = 152, padL = 42, padR = 28, padT = 18, padB = 26;
+    const vals = series.map((s29) => s29.value);
+    const lines = [];
+    if (Number.isFinite(warnThreshold)) lines.push({ value: warnThreshold, label: `\u9884\u8B66 ${warnThreshold}${unit}`, color: "#fbbf24" });
+    if (Number.isFinite(alarmThreshold)) lines.push({ value: alarmThreshold, label: `\u544A\u8B66 ${alarmThreshold}${unit}`, color: "#ff6b6b" });
+    if (!lines.length && Number.isFinite(threshold)) lines.push({ value: threshold, label: `\u9608\u503C ${threshold}${unit}`, color: "#ff6b6b" });
+    const allVals = [...vals, ...lines.map((l) => l.value)];
+    const minV = Math.min(0, ...allVals);
+    const maxV = Math.max(...allVals);
+    const span = Math.max(1, maxV - minV);
+    const yMin = Math.max(0, minV - span * 0.1);
+    const yMax = maxV + span * 0.22;
+    const xAt = (i) => series.length === 1 ? padL + (W - padL - padR) / 2 : padL + i / (series.length - 1) * (W - padL - padR);
+    const yAt = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * (H - padT - padB);
+    const pts = series.map((s29, i) => `${xAt(i).toFixed(1)},${yAt(s29.value).toFixed(1)}`).join(" ");
+    const areaPts = `${xAt(0).toFixed(1)},${(H - padB).toFixed(1)} ${pts} ${xAt(series.length - 1).toFixed(1)},${(H - padB).toFixed(1)}`;
+    const headRight = lines.map((l) => l.label).join(" \xB7 ");
+    return `<div class="rv-svg-box">
+        <div class="rv-chart-head"><span>${esc(title)}</span><b>${esc(headRight)}</b></div>
+        <svg viewBox="0 0 ${W} ${H}" class="rv-trend-svg" role="img" aria-label="${esc(title)}">
+            <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
+            <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
+            <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" fill="#8ea8bc" font-size="10">${Math.round(yMax)}</text>
+            <text x="${padL - 6}" y="${H - padB}" text-anchor="end" fill="#8ea8bc" font-size="10">${Math.round(yMin)}</text>
+            ${lines.map((l) => {
+      const y = yAt(l.value).toFixed(1);
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${l.color}" stroke-dasharray="4 3" stroke-width="1.3"/>
+                    <text x="${W - padR - 2}" y="${Number(y) - 4}" text-anchor="end" fill="${l.color}" font-size="10">${esc(l.label)}</text>`;
+    }).join("")}
+            <polygon fill="rgba(87,199,232,.14)" points="${areaPts}"/>
+            <polyline fill="none" stroke="#57c7e8" stroke-width="2.2" points="${pts}"/>
+            ${series.map((s29, i) => {
+      const x = xAt(i), y = yAt(s29.value);
+      const fill = s29.status === "danger" ? "#ff6b6b" : s29.status === "warn" ? "#fbbf24" : "#4ade80";
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="${fill}" stroke="#0d1928" stroke-width="1.5"/>
+                    <text x="${x.toFixed(1)}" y="${(y - 8).toFixed(1)}" text-anchor="middle" fill="#e2f2ff" font-size="10">${s29.value}</text>
+                    <text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#8ea8bc" font-size="9.5">${esc(s29.time)}</text>`;
+    }).join("")}
+        </svg>
+    </div>`;
+  }
+  function trendChartSvg(history, { unit = "", threshold = null } = {}) {
+    if (!history?.length) return '<p class="rv-empty">\u6682\u65E0\u540C\u5BF9\u8C61\u5386\u53F2\u91C7\u6837\u8BB0\u5F55</p>';
+    const numeric = history.every((h) => Number.isFinite(h.value));
+    if (!numeric) {
+      return `<div class="rv-ribbon-box">
+            <div class="rv-chart-head"><span>\u540C\u5BF9\u8C61\u79BB\u6563\u8BC6\u522B\u7ED3\u679C\u65F6\u95F4\u5E26</span></div>
+            <div class="rv-ribbon">
+                ${history.map((h) => `<div class="rv-ribbon-item is-${h.status || "normal"}">
+                    <b>${esc(h.value)}</b><small>${esc(h.date)} ${esc(h.time)}</small>
+                </div>`).join("")}
+            </div>
+        </div>`;
+    }
+    const W = 440, H = 156, padL = 42, padR = 16, padT = 18, padB = 28;
+    const vals = history.map((h) => h.value);
+    const thresholds = Array.isArray(threshold) ? threshold : Number.isFinite(threshold) ? [threshold] : [];
+    const allVals = [...vals, ...thresholds];
+    const minV = Math.min(...allVals);
+    const maxV = Math.max(...allVals);
+    const range = Math.max(0.5, maxV - minV);
+    const yMin = minV - range * 0.2;
+    const yMax = maxV + range * 0.25;
+    const xAt = (i) => history.length === 1 ? padL + (W - padL - padR) / 2 : padL + i / (history.length - 1) * (W - padL - padR);
+    const yAt = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * (H - padT - padB);
+    const pts = history.map((h, i) => `${xAt(i).toFixed(1)},${yAt(h.value).toFixed(1)}`).join(" ");
+    const thLines = thresholds.map((th2) => {
+      const y = yAt(th2).toFixed(1);
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#fbbf24" stroke-dasharray="4 3" stroke-width="1.2"/>
+            <text x="${W - padR - 2}" y="${Number(y) - 4}" text-anchor="end" fill="#fbbf24" font-size="10">\u9608\u503C ${th2}${esc(unit)}</text>`;
+    }).join("");
+    return `<div class="rv-svg-box">
+        <div class="rv-chart-head"><span>\u540C\u5BF9\u8C61\u540C\u68C0\u67E5\u9879\u5386\u53F2\u8D8B\u52BF\uFF08${esc(unit || "\u6570\u503C")}\uFF09</span>${history.length === 1 ? "<small>\u4EC5 1 \u6761\u6837\u672C\uFF0C\u4E0D\u8FDE\u7EBF</small>" : ""}</div>
+        <svg viewBox="0 0 ${W} ${H}" class="rv-trend-svg" role="img" aria-label="\u5386\u53F2\u8D8B\u52BF\u56FE">
+            <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
+            <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
+            <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" fill="#8ea8bc" font-size="10">${yMax.toFixed(1)}</text>
+            <text x="${padL - 6}" y="${H - padB}" text-anchor="end" fill="#8ea8bc" font-size="10">${yMin.toFixed(1)}</text>
+            ${thLines}
+            ${history.length > 1 ? `<polyline fill="none" stroke="#57c7e8" stroke-width="2.2" points="${pts}"/>` : ""}
+            ${history.map((h, i) => {
+      const x = xAt(i), y = yAt(h.value);
+      const fill = h.status === "danger" ? "#ff6b6b" : h.status === "warn" ? "#fbbf24" : "#4ade80";
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${fill}" stroke="#0d1928" stroke-width="1.5"/>
+                    <text x="${x.toFixed(1)}" y="${(y - 8).toFixed(1)}" text-anchor="middle" fill="#e2f2ff" font-size="10">${h.value}</text>
+                    <text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#8ea8bc" font-size="10">${esc(h.date)}</text>`;
+    }).join("")}
+        </svg>
+    </div>`;
+  }
+  function dualTrendSvg(history, precision, unit) {
+    if (!history?.length) return "";
+    const W = 440, H = 152, padL = 48, padR = 16, padT = 18, padB = 26;
+    const allVals = history.flatMap((h) => [h.remote, h.robot]).filter(Number.isFinite);
+    const minV = Math.min(...allVals), maxV = Math.max(...allVals);
+    const span = Math.max(0.2, maxV - minV);
+    const yMin = minV - span * 0.3, yMax = maxV + span * 0.3;
+    const xAt = (i) => history.length === 1 ? padL + (W - padL - padR) / 2 : padL + i / (history.length - 1) * (W - padL - padR);
+    const yAt = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * (H - padT - padB);
+    const rPts = history.map((h, i) => `${xAt(i).toFixed(1)},${yAt(h.remote).toFixed(1)}`).join(" ");
+    const bPts = history.map((h, i) => `${xAt(i).toFixed(1)},${yAt(h.robot).toFixed(1)}`).join(" ");
+    return `<div class="rv-svg-box">
+        <div class="rv-chart-head">
+            <span>\u540C\u6307\u6807\u53CC\u6E90\u5386\u53F2\u8D8B\u52BF\uFF08${esc(unit)}\uFF09</span>
+            <div class="rv-chart-legend"><span><i style="background:#7dd3fc"></i>\u8FDC\u7AEF</span><span><i style="background:#f5c26b"></i>\u673A\u5668\u4EBA</span></div>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" class="rv-trend-svg">
+            <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
+            <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="rgba(167,205,227,.25)"/>
+            <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" fill="#8ea8bc" font-size="10">${yMax.toFixed(precision)}</text>
+            <text x="${padL - 6}" y="${H - padB}" text-anchor="end" fill="#8ea8bc" font-size="10">${yMin.toFixed(precision)}</text>
+            <polyline fill="none" stroke="#7dd3fc" stroke-width="2" points="${rPts}"/>
+            <polyline fill="none" stroke="#f5c26b" stroke-width="2" stroke-dasharray="4 2" points="${bPts}"/>
+            ${history.map((h, i) => `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(h.remote).toFixed(1)}" r="3.5" fill="#7dd3fc"/>
+                <circle cx="${xAt(i).toFixed(1)}" cy="${yAt(h.robot).toFixed(1)}" r="3.5" fill="#f5c26b"/>
+                <text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#8ea8bc" font-size="10">${esc(h.time)}</text>`).join("")}
+        </svg>
+    </div>`;
+  }
+  function scheduleGantt(robots, data) {
+    const sched = nearbySchedule(data.snapshot.time, [
+      ...data.patrolSchedules.map((p) => ({ ...p, kind: "patrol", label: p.name })),
+      ...data.workTickets.filter((w) => w.scheduled).map((w) => ({ ...w, kind: "guard", label: w.name, shared: w.method === "daily" })),
+      ...data.chargingSchedules.map((c) => ({ ...c, kind: "charge", label: "\u5145\u7535 \xB7 " + c.dockId }))
+    ]);
+    if (!sched) return "";
+    const { now, first, last, entries } = sched;
+    const pct = (m) => (m - first) / (last - first) * 100;
+    const ticks = [];
+    for (let t = first; t <= last; t += 60) {
+      ticks.push(`<span style="left:${pct(t).toFixed(2)}%">${String(t / 60).padStart(2, "0")} \u65F6</span>`);
+    }
+    return `<div class="rv-chart-box rv-gantt">
+        <div class="rv-chart-head">
+            <span>\u8FD1\u671F\u5360\u7528\u65E5\u7A0B\uFF08${clock(first)}\u2013${clock(last)} \xB7 \u5FEB\u7167 ${esc(data.snapshot.time)}\uFF09</span>
+            <div class="rv-chart-legend">
+                <span><i style="background:var(--command-cyan)"></i>\u5DE1\u68C0</span>
+                <span><i style="background:var(--accent-titan)"></i>\u770B\u62A4</span>
+                <span><i style="background:var(--command-green)"></i>\u5145\u7535</span>
+            </div>
+        </div>
+        <div class="rv-gc">
+            <div class="gc-axis"><span aria-hidden="true"></span><div class="gc-ticks">${ticks.join("")}</div></div>
+            <div class="gc-rows">
+                ${robots.map((r) => {
+      const charge = Number.isFinite(r.battery) ? r.battery : null;
+      const events = groupRobotSchedule(entries, r.id);
+      const blocks = events.map((e) => {
+        const left = pct(e.start).toFixed(2);
+        const width = Math.max(4, pct(e.end) - pct(e.start)).toFixed(2);
+        const active = e.start <= now && now < e.end;
+        const insets = (e.guards || []).map((g) => {
+          const gActive = g.start <= now && now < g.end;
+          return `<span class="gc-inset" aria-current="${gActive ? "time" : "false"}" title="${esc(g.window)} \xB7 \u8DDF\u968F\u5DE1\u68C0\u770B\u62A4 \xB7 ${esc(g.label)}">\u770B\u62A4</span>`;
+        }).join("");
+        return `<div class="gc-block${insets ? " has-guard" : ""}" style="left:${left}%;width:${width}%">
+                            <span class="gc-task gc-${e.kind}" aria-current="${active ? "time" : "false"}" title="${esc(e.window)} \xB7 ${esc(e.label)}">${esc(e.label)}</span>
+                            ${insets ? `<span class="gc-insets">${insets}</span>` : ""}
+                        </div>`;
+      }).join("");
+      return `<div class="gc-row">
+                        <div class="gc-robot" style="--charge:${charge ?? 0}%">
+                            <b>${esc(r.id)}</b><span>${charge === null ? "\u2014" : charge + "%"}</span>
+                        </div>
+                        <div class="gc-track">${blocks || '<span class="rv-gc-empty">\u5F53\u524D\u65F6\u6BB5\u65E0\u6392\u671F</span>'}</div>
+                    </div>`;
+    }).join("")}
+                <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${pct(now).toFixed(2)}%" title="\u5FEB\u7167 ${esc(data.snapshot.time)}"></i></div>
+            </div>
+        </div>
+    </div>`;
+  }
+  function reviewScreen(path, data, features) {
+    const parts = path.split("/");
+    const [view, id2 = all, filter = all, range = "day", hour = all] = parts;
+    const { date, time } = data.snapshot;
+    const plans = data.patrolSchedules;
+    const due = inspectionQuality(data.inspectionChecks, time).due;
+    const checks = data.inspectionChecks.map((c) => due.find((d) => d.id === c.id) || { ...c, outcome: "pending" });
+    const alertInfo = alertSummary(data.alerts);
+    const open = alertInfo.open;
+    const taskName = (tid) => plans.find((p2) => p2.id === tid || p2.taskId === tid)?.name || data.tasks[tid]?.taskName || tid;
+    const status = (c) => outcomes[c.outcome] || "\u5F85\u6838";
+    const pointId = (c) => c.pointId || (c.target?.startsWith("IP-") ? c.target : null);
+    const gap = (c) => ["missed", "blocked", "unknown"].includes(c.outcome);
+    const from = range === "recent" ? clock(Math.max(0, dateMinutes(time) - 240)) : "00:00";
+    const inScope = (c) => c.due >= from && (hour === all || c.due.startsWith(hour + ":"));
+    const inDueScope = (c) => inScope(c) && c.due <= time;
+    const outcomeMatch = (c) => filter === all || (filter === "gaps" ? gap(c) : c.outcome === filter);
+    const ref = (p2, f = all, h = hour) => ["checks", p2, f, range, h].join("/");
+    const taskChecks = (p2) => checks.filter((c) => c.scheduleId === p2.id);
+    const screen = (title, desc, html, target, kind = "report") => ({ title, desc, html, target, kind, side: kind === "inspector" });
+    const report = (title, desc, html) => screen(title, date + "\u3000\xB7\u3000" + desc, html, null, "report");
+    const card = (title, desc, html, target) => screen(title, desc, html, target, "inspector");
+    const evidence = (title, desc, html, target) => screen(title, desc, html, target, "evidence");
+    const measuredLabel = (c) => {
+      if (c.measured === null || c.measured === void 0) return c.latest?.reason || "\u65E0\u8BFB\u6570";
+      return `${c.measured}${c.unit ? " " + c.unit : ""}`;
+    };
+    const checkTable = (rows) => table(
+      ["\u68C0\u67E5\u9879", "\u65B9\u6CD5", "\u5E94\u68C0", "\u5B9E\u6D4B", "\u5224\u5B9A\u6807\u51C6", "\u7ED3\u8BBA"],
+      rows.map((c) => [
+        link("check/" + c.id, esc(c.name)),
+        esc(c.method || "\u2014"),
+        esc(c.due),
+        esc(measuredLabel(c)),
+        esc(c.standard || "\u6807\u51C6\u5F85\u8865"),
+        badge(c.conclusion || status(c), c.outcome === "valid" ? c.conclusion?.includes("\u5F02\u5E38") ? "warn" : "safe" : gap(c) ? "danger" : "neutral")
+      ])
+    );
+    const eventRowTable = (rows) => table(
+      ["\u65F6\u95F4", "\u7C7B\u578B / \u7EA7\u522B", "\u4E8B\u4EF6 / \u4F4D\u7F6E", "\u5B9E\u6D4B\u4E0E\u5224\u636E\u6458\u8981", "\u5904\u7F6E\u72B6\u6001", "\u89C6\u9891\u4F9D\u636E"],
+      rows.map((a) => {
+        const eType = eventTypeOf(a);
+        return [
+          esc(a.time),
+          `${badge(eventTypeLabels[eType], eType === "warning" ? "warn" : "danger")} ${badge(levelLabels[a.level] || "\u5F85\u6838", a.level === "danger" ? "danger" : a.level === "warn" ? "warn" : "info")}`,
+          `${link("item/" + a.id, esc(a.defect))}<small>${esc(a.source || "\u8FB9\u5DE1\u8FB9\u68C0")} \xB7 ${esc(a.loc || a.device)}</small>`,
+          esc(a.criteria?.measuredText || a.eviResult),
+          badge(a.state || "\u72B6\u6001\u5F85\u6838", a.state === "\u5DF2\u53D1\u5355\u5904\u7F6E" ? "info" : "warn"),
+          videoBadge(a)
+        ];
+      })
+    );
+    if (view === "quality") {
+      const rows = due.filter(inDueScope);
+      const groupHour = id2 === "hour";
+      const groups = /* @__PURE__ */ new Map();
+      for (const c of rows) {
+        const key = groupHour ? c.due.slice(0, 2) : c.scheduleId;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      }
+      const sorted = [...groups].sort((a, b) => b[1].filter(gap).length - a[1].filter(gap).length);
+      const valid = rows.filter((c) => c.outcome === "valid").length;
+      const gapCount = rows.filter(gap).length;
+      const chartRows = sorted.map(([key, items]) => {
+        const counts = { valid: 0, missed: 0, blocked: 0, unknown: 0, pending: 0 };
+        for (const c of items) counts[c.outcome] = (counts[c.outcome] || 0) + 1;
+        const dest = ref(groupHour ? all : key, "due", groupHour ? key : all);
+        return {
+          label: groupHour ? key + ":00 \u65F6\u6BB5" : taskName(key),
+          total: items.length,
+          counts,
+          rightText: `${percent(counts.valid, items.length)}\uFF08${counts.valid}/${items.length}\uFF09`,
+          review: dest
+        };
+      });
+      return report(
+        "\u6709\u6548\u5DE1\u68C0\u7387\u5206\u6790",
+        `${from}\u2013${time}\u3000\xB7\u3000\u6309\u5E94\u68C0\u65F6\u95F4\u5F52\u7EC4\uFF08\u7F3A\u53E3\u4F18\u5148\uFF09`,
+        `<div class="rv-kpi-strip">
+                <div class="rv-kpi is-primary"><strong>${percent(valid, rows.length)}</strong><span>\u6709\u6548\u5DE1\u68C0\u7387\uFF08\u6709\u6548 ${valid} / \u5230\u671F ${rows.length}\uFF09</span></div>
+                <div class="rv-kpi is-warn"><strong>${rows.filter((c) => c.outcome === "missed").length}</strong><span>\u6F0F\u68C0\uFF08\u65E0\u6267\u884C\uFF09</span></div>
+                <div class="rv-kpi is-danger"><strong>${rows.filter((c) => c.outcome === "blocked").length}</strong><span>\u4E0D\u53EF\u68C0\uFF08\u91C7\u96C6\u5931\u8D25\uFF09</span></div>
+                <div class="rv-kpi"><strong>${gapCount}</strong><span>${link(ref(all, "gaps"), "\u67E5\u770B\u5168\u90E8\u7F3A\u53E3 \u203A")}</span></div>
+            </div>
+            <div class="rv-toolbar">
+                ${tabs({ task: "\u6309\u4EFB\u52A1\u5206\u5E03", hour: "\u6309\u5C0F\u65F6\u5206\u5E03" }, groupHour ? "hour" : "task", (k) => `quality/${k}/all/${range}`)}
+                ${tabs({ day: "\u5F53\u5929", recent: "\u6700\u8FD1 4 \u5C0F\u65F6" }, range, (k) => `quality/${id2}/all/${k}`)}
+            </div>
+            ${stackedBarChart(chartRows)}
+            ${section("\u652F\u6491\u7EDF\u8BA1\u660E\u7EC6", table(
+          [groupHour ? "\u65F6\u6BB5" : "\u4EFB\u52A1", "\u5230\u671F", "\u6709\u6548", "\u6F0F\u68C0", "\u4E0D\u53EF\u68C0", "\u5F85\u6838", "\u6709\u6548\u7387", "\u7F3A\u53E3\u68C0\u67E5\u9879"],
+          sorted.map(([key, items]) => {
+            const dest = (f) => ref(groupHour ? all : key, f, groupHour ? key : all);
+            return [
+              groupHour ? key + ":00" : link("item/" + key, esc(taskName(key))),
+              link(dest("due"), items.length),
+              ...["valid", "missed", "blocked", "unknown"].map((f) => {
+                const n = items.filter((c) => c.outcome === f).length;
+                return n ? link(dest(f), n) : "0";
+              }),
+              percent(items.filter((c) => c.outcome === "valid").length, items.length),
+              items.filter(gap).map((c) => link("check/" + c.id, esc(c.name))).join("\u3001") || "\u2014"
+            ];
+          })
+        ))}
+            ${bizAction("\u8FDB\u5165\u5DE1\u68C0\u7EDF\u8BA1", "\u5DE1\u68C0\u7EDF\u8BA1\u62A5\u8868", "/inspection/statistics", { date, range, groupBy: groupHour ? "hour" : "task" })}`
+      );
+    }
+    if (view === "checks") {
+      const onlyDue = !["all", "pending"].includes(filter);
+      const scopeFn = onlyDue ? inDueScope : inScope;
+      const rows = checks.filter((c) => (id2 === all || c.scheduleId === id2) && scopeFn(c) && (filter === "due" ? c.outcome !== "pending" : outcomeMatch(c)));
+      const baseRows = checks.filter((c) => (id2 === all || c.scheduleId === id2) && scopeFn(c));
+      const counts = { valid: 0, missed: 0, blocked: 0, unknown: 0, pending: 0 };
+      for (const c of baseRows) counts[c.outcome] = (counts[c.outcome] || 0) + 1;
+      const isGapView = filter === "gaps" || filter === "missed" || filter === "blocked";
+      const chartRows = isGapView ? [...new Set(rows.map((c) => c.scheduleId))].map((sid) => {
+        const sub = rows.filter((c) => c.scheduleId === sid);
+        const cMap = { valid: 0, missed: 0, blocked: 0, unknown: 0, pending: 0 };
+        for (const c of sub) cMap[c.outcome]++;
+        return { label: taskName(sid), total: sub.length, counts: cMap, rightText: `${sub.length} \u9879\u7F3A\u53E3` };
+      }) : [{ label: id2 === all ? "\u5F53\u524D\u8303\u56F4\u7ED3\u679C\u5206\u5E03" : taskName(id2), total: baseRows.length, counts, rightText: `${baseRows.length} \u9879` }];
+      return report(
+        isGapView ? "\u5F85\u8865\u68C0\u4E0E\u6838\u9A8C" : id2 === all ? "\u5DE1\u68C0\u68C0\u67E5\u8BB0\u5F55" : taskName(id2) + " \xB7 \u68C0\u67E5\u8BB0\u5F55",
+        `${from}\u2013${time}\u3000\xB7\u3000\u5171 ${rows.length} \u9879`,
+        `${tabs({ all: "\u5168\u90E8", due: "\u5DF2\u5230\u671F", gaps: "\u6709\u7F3A\u53E3", missed: "\u6F0F\u68C0", blocked: "\u4E0D\u53EF\u68C0", pending: "\u5F85\u68C0" }, filter, (f) => ref(id2, f))}
+            ${stackedBarChart(chartRows, { empty: "\u5F53\u524D\u8303\u56F4\u6682\u65E0\u7F3A\u53E3\u9879" })}
+            ${checkTable(rows)}
+            ${bizAction(isGapView ? "\u8FDB\u5165\u8865\u68C0\u5904\u7406" : "\u8FDB\u5165\u5DE1\u68C0\u68C0\u67E5", isGapView ? "\u8865\u68C0\u5DE5\u5355\u5904\u7406" : "\u5DE1\u68C0\u68C0\u67E5\u53F0\u8D26", isGapView ? "/inspection/recheck" : "/inspection/checks", { date, scheduleId: id2 === all ? void 0 : id2, filter })}`
+      );
+    }
+    if (view === "plans") {
+      const rows = plans.filter((p2) => id2 === all || (id2 === "unassigned" ? p2.state === "pending" && !p2.robotId : p2.state === id2));
+      const chartRows = rows.map((p2) => {
+        const cs2 = taskChecks(p2);
+        const counts = { valid: 0, missed: 0, blocked: 0, unknown: 0, pending: 0 };
+        for (const c of cs2) counts[c.outcome]++;
+        return {
+          label: p2.name,
+          total: cs2.length || 1,
+          counts: cs2.length ? counts : { valid: 0, missed: 0, blocked: 0, unknown: 0, pending: 0 },
+          rightText: cs2.length ? `${counts.valid}/${cs2.length} \u6709\u6548` : "\u6E05\u5355\u672A\u63D0\u4F9B",
+          review: "item/" + p2.id
+        };
+      });
+      return report(
+        "\u5F53\u65E5\u5DE1\u68C0\u4EFB\u52A1",
+        `${planLabels[id2] || id2}\u3000\xB7\u3000${rows.length} \u9879`,
+        `${tabs(planLabels, id2, (k) => "plans/" + k)}
+            ${stackedBarChart(chartRows)}
+            ${table(
+          ["\u4EFB\u52A1\u540D\u79F0", "\u8BA1\u5212\u65F6\u6BB5", "\u7C7B\u578B / \u8F66\u8F86", "\u6267\u884C\u72B6\u6001", "\u603B\u9879", "\u6709\u6548", "\u6F0F\u68C0", "\u4E0D\u53EF\u68C0", "\u5F85\u68C0"],
+          rows.map((p2) => {
+            const cs2 = taskChecks(p2);
+            return [
+              `${link("item/" + p2.id, esc(p2.name))}<small>${esc(p2.id)}</small>`,
+              esc(p2.window),
+              `${esc(p2.type)} \xB7 ${esc(p2.robotId || "\u5F85\u5206\u914D")}`,
+              badge(PATROL_STATUS[p2.state], p2.state === "running" ? "info" : p2.state === "completed" ? "safe" : "warn"),
+              cs2.length ? link(ref(p2.id), cs2.length) : "\u672A\u63D0\u4F9B",
+              cs2.length ? link(ref(p2.id, "valid"), cs2.filter((c) => c.outcome === "valid").length) : "\u2014",
+              cs2.length ? link(ref(p2.id, "missed"), cs2.filter((c) => c.outcome === "missed").length) : "\u2014",
+              cs2.length ? link(ref(p2.id, "blocked"), cs2.filter((c) => c.outcome === "blocked").length) : "\u2014",
+              cs2.length ? link(ref(p2.id, "pending"), cs2.filter((c) => c.outcome === "pending").length) : "\u2014"
+            ];
+          })
+        )}
+            ${bizAction(id2 === "unassigned" ? "\u8FDB\u5165\u8C03\u5EA6\u53F0" : "\u8FDB\u5165\u5DE1\u68C0\u7BA1\u7406", id2 === "unassigned" ? "\u673A\u5668\u4EBA\u8C03\u5EA6\u53F0" : "\u5DE1\u68C0\u4EFB\u52A1\u7BA1\u7406", id2 === "unassigned" ? "/dispatch/unassigned" : "/inspection/plans", { date, status: id2 })}`
+      );
+    }
+    if (view === "fleet") {
+      const summaryData = fleetSummary(data.robots, data.workTickets, plans);
+      const rows = data.robots.filter(
+        (r) => id2 === "ready" ? fleetSummary([r], data.workTickets, plans).ready : id2 === "executing" ? robotState(r) === "executing" : r.online === true
+      );
+      const roster = (rs2) => table(
+        ["\u8F66\u8F86", "\u8F66\u578B", "\u72B6\u6001", "\u7535\u91CF", "\u5F53\u524D\u5360\u7528\uFF08\u9759\u6001\uFF09", "\u8C03\u5EA6\u5224\u65AD"],
+        rs2.map((r) => {
+          const occ = [
+            r.taskId && data.tasks[r.taskId]?.taskName,
+            ...data.workTickets.filter((w) => w.robotId === r.id && w.state === "guarding").map((w) => "\u770B\u62A4\uFF1A" + w.name)
+          ].filter(Boolean).join(" \uFF0B ") || "\u7A7A\u95F2";
+          return [
+            link("item/" + r.id, esc(r.id)),
+            esc(r.robotType),
+            badge(r.online === true ? r.label || "\u5728\u7EBF" : r.online === false ? "\u79BB\u7EBF" : "\u5F85\u6838", r.online === true ? "safe" : "danger"),
+            `<span class="rv-bat"><i style="width:${r.battery ?? 0}%"></i><b>${r.battery ?? "\u2014"}%</b></span>`,
+            esc(occ),
+            dispatchBadge(r, data)
+          ];
+        }),
+        `\u5F53\u524D\u65E0${id2 === "ready" ? "\u53EF\u7ACB\u5373\u8C03\u5EA6" : fleetLabels[id2] || ""}\u8F66\u8F86`
+      );
+      return report(
+        `${fleetLabels[id2] || "\u5168\u90E8"}\u673A\u5668\u4EBA`,
+        `\u5728\u518C ${data.robots.length} \u53F0\u3000\xB7\u3000\u5728\u7EBF ${summaryData.online}\u3000\xB7\u3000\u6267\u884C\u4E2D ${summaryData.executing}\u3000\xB7\u3000\u53EF\u8C03\u5EA6 ${summaryData.ready}`,
+        `${tabs(fleetLabels, id2, (k) => "fleet/" + k)}
+            ${scheduleGantt(rows.length ? rows : data.robots, data)}
+            ${roster(rows)}
+            ${id2 === "ready" && !rows.length ? `<details class="rv-details"><summary>\u67E5\u770B\u5168\u8F66\u5360\u7528\u65E5\u7A0B\u4E0E\u539F\u56E0</summary>${roster(data.robots)}</details>` : ""}
+            ${bizAction("\u8FDB\u5165\u8C03\u5EA6\u53F0", "\u673A\u5668\u4EBA\u8C03\u5EA6\u53F0", "/dispatch/fleet", { date, filter: id2 })}`
+      );
+    }
+    if (view === "guards") {
+      const isExec = id2 === "executions";
+      const jobs = data.workTickets.filter((w) => [all, "executions"].includes(id2) || w.state === id2);
+      const timelineHtml = `<div class="rv-chart-box">
+            <div class="rv-chart-head"><span>\u4F5C\u4E1A\u65F6\u6BB5\u4E0E\u6838\u9A8C\u72B6\u6001\u5206\u5E03\uFF08\u5F53\u524D\u7B5B\u9009 ${jobs.length} \u5F20\uFF09</span></div>
+            <div class="rv-guard-bars">
+                ${jobs.length ? jobs.map((w) => {
+        const [s29, e] = (w.window || "08:00\u201310:00").split("\u2013").map(dateMinutes);
+        const left = Math.max(0, (s29 - 420) / 600 * 100).toFixed(1);
+        const width = Math.max(8, (e - s29) / 600 * 100).toFixed(1);
+        const ver = w.executions?.at(-1)?.verification || "\u5F85\u6838\u9A8C";
+        return `<button type="button" class="rv-guard-row" data-review="item/${esc(w.id)}">
+                        <span class="rv-guard-name">${esc(w.name)}<small>${esc(w.workLevel || w.workType || "")}</small></span>
+                        <span class="rv-guard-track"><i class="is-${w.state}" style="left:${left}%;width:${width}%">${esc(w.window)}</i></span>
+                        <span class="rv-guard-ver">${badge(ver, ver.includes("\u5DF2\u6838\u9A8C") ? "safe" : "warn")}</span>
+                    </button>`;
+      }).join("") : '<p class="rv-empty">\u5F53\u524D\u7B5B\u9009\u4E0B\u6682\u65E0\u4F5C\u4E1A\u6392\u671F</p>'}
+            </div>
+        </div>`;
+      const rows = isExec ? jobs.flatMap((w) => w.executions.map((e) => [
+        link("execution/" + e.id, esc(e.id)),
+        esc(w.name),
+        esc(w.workLevel || w.workType || "\u2014"),
+        `${esc(e.startedAt)}\u2013${esc(e.endedAt || "\u8FDB\u884C\u4E2D")}`,
+        esc(w.robotId || "\u2014"),
+        badge(e.verification, "safe"),
+        esc(e.evidence)
+      ])) : jobs.map((w) => [
+        `${link("item/" + w.id, esc(w.name))}<small>${esc(w.ticketNo)}</small>`,
+        badge(w.workLevel || w.workType || "\u4E00\u822C\u4F5C\u4E1A", w.workLevel?.includes("\u4E00\u7EA7") ? "danger" : "warn"),
+        esc(w.areaName),
+        esc(w.window),
+        esc(w.robotId || "\u5F85\u5206\u914D"),
+        badge(WORK_STATUS[w.state], w.state === "guarding" ? "info" : w.state === "completed" ? "safe" : "warn"),
+        esc(w.executions?.at(-1)?.verification || "\u5F85\u6838\u9A8C")
+      ]);
+      return report(
+        "\u4F5C\u4E1A\u770B\u62A4\u603B\u89C8",
+        `${rows.length} ${isExec ? "\u6B21\u6267\u884C" : "\u5F20\u4F5C\u4E1A\u7968"}`,
+        `${tabs({ all: "\u5168\u90E8\u4F5C\u4E1A\u7968", executions: "\u6267\u884C\u8BB0\u5F55", ...WORK_STATUS }, id2, (k) => "guards/" + k)}
+            ${timelineHtml}
+            ${table(
+          isExec ? ["\u6267\u884C\u7F16\u53F7", "\u4F5C\u4E1A\u540D\u79F0", "\u4F5C\u4E1A\u7EA7\u522B", "\u6267\u884C\u65F6\u6BB5", "\u8F66\u8F86", "\u6838\u9A8C\u7ED3\u679C", "\u7559\u8BC1"] : ["\u4F5C\u4E1A / \u7968\u53F7", "\u7C7B\u578B / \u7EA7\u522B", "\u4F5C\u4E1A\u533A\u57DF", "\u770B\u62A4\u65F6\u6BB5", "\u8F66\u8F86", "\u770B\u62A4\u72B6\u6001", "\u6838\u9A8C"],
+          rows
+        )}
+            ${bizAction("\u8FDB\u5165\u4F5C\u4E1A\u7BA1\u7406", "\u4F5C\u4E1A\u7968\u4E0E\u770B\u62A4\u7BA1\u7406", "/work-permit/list", { date, status: id2 })}`
+      );
+    }
+    if (view === "alerts") {
+      const scoped = open.filter((a) => id2 === all || a.taskId === id2);
+      const typeFilter = ["alarm", "warning"].includes(filter) ? filter : all;
+      const levelFilter = ["danger", "warn", "info"].includes(filter) ? filter : all;
+      const baseFiltered = scoped.filter(
+        (a) => (typeFilter === all || eventTypeOf(a) === typeFilter) && (levelFilter === all || a.level === levelFilter) && (range === "day" || a.state === range)
+      );
+      const matches = baseFiltered.filter((a) => hour === all || a.time?.startsWith(hour + ":"));
+      const alarmCount = matches.filter((a) => eventTypeOf(a) === "alarm").length;
+      const warningCount = matches.filter((a) => eventTypeOf(a) === "warning").length;
+      const critCount = matches.filter((a) => a.level === "danger").length;
+      const realVid = matches.filter((a) => videoKind(a) === "real").length;
+      const demoVid = matches.filter((a) => videoKind(a) === "demo").length;
+      const noVid = matches.length - realVid - demoVid;
+      const states = [...new Set(scoped.map((a) => a.state).filter(Boolean))];
+      const isWarnOnly = filter === "warning";
+      return report(
+        id2 === all ? "\u5168\u7AD9\u544A\u8B66\u4E0E\u9884\u8B66\u4E8B\u4EF6" : `${taskName(id2)} \xB7 \u544A\u8B66\u4E0E\u9884\u8B66`,
+        `\u5F53\u524D\u7B5B\u9009 ${matches.length} \u8D77\uFF08\u5171 ${scoped.length} \u8D77 \xB7 \u544A\u8B66 ${alarmCount} \xB7 \u9884\u8B66 ${warningCount} \xB7 \u4E25\u91CD ${critCount}\uFF09`,
+        `<div class="rv-kpi-strip">
+                <div class="rv-kpi is-danger"><strong>${alarmCount}</strong><span>\u5F53\u524D\u544A\u8B66</span></div>
+                <div class="rv-kpi is-warn"><strong>${warningCount}</strong><span>\u5F53\u524D\u9884\u8B66</span></div>
+                <div class="rv-kpi is-primary"><strong>${critCount}</strong><span>\u4E25\u91CD\u672A\u95ED\u73AF</span></div>
+                <div class="rv-kpi"><strong>${realVid} \u5B9E\u5F55</strong><span>\u6F14\u793A ${demoVid} \xB7 \u65E0\u89C6\u9891 ${noVid}</span></div>
+            </div>
+            <div class="rv-toolbar">
+                ${tabs({ all: "\u5168\u90E8", alarm: "\u4EC5\u544A\u8B66", warning: "\u4EC5\u9884\u8B66", danger: "\u4E25\u91CD", warn: "\u8B66\u544A" }, filter, (k) => ["alerts", id2, k, range, all].join("/"))}
+                ${tabs({ day: "\u5168\u90E8\u72B6\u6001", ...Object.fromEntries(states.map((s29) => [s29, s29])) }, range, (k) => ["alerts", id2, filter, k, all].join("/"))}
+            </div>
+            ${hourlyHistogram(baseFiltered, hour, (h) => ["alerts", id2, filter, range, h].join("/"))}
+            ${eventRowTable(matches)}
+            ${bizAction(
+          isWarnOnly ? "\u8FDB\u5165\u9884\u8B66\u6838\u67E5" : "\u8FDB\u5165\u544A\u8B66\u5904\u7F6E",
+          isWarnOnly ? "\u9884\u8B66\u6838\u67E5\u5DE5\u4F5C\u53F0" : "\u5B89\u5168\u544A\u8B66\u4E0E\u9884\u8B66\u5904\u7F6E\u4E2D\u5FC3",
+          isWarnOnly ? "/warnings/center" : "/alerts/center",
+          { date, scope: id2, filter, state: range === "day" ? void 0 : range, hour: hour === all ? void 0 : hour },
+          [
+            id2 !== all ? link("alerts/all", "\u67E5\u770B\u5168\u7AD9\u4E8B\u4EF6") : '<button type="button" class="rv-sec-btn" data-carousel>\u8FD4\u56DE\u60AC\u6D6E\u8F6E\u64AD</button>'
+          ]
+        )}`
+      );
+    }
+    if (view === "points") {
+      const rows = features.filter((f) => f.kind === "point" && (id2 === all || f.taskId === id2));
+      const reachedCount = rows.filter((p2) => p2.reached).length;
+      return report(
+        "\u6CBF\u7EBF\u5DE1\u68C0\u70B9\u76EE\u5F55",
+        `${rows.length} \u4E2A\u505C\u8F66\u4F4D\u7F6E\uFF08\u5DF2\u5230 ${reachedCount} \xB7 \u5F85\u5230 ${rows.length - reachedCount}\uFF09`,
+        `<div class="rv-progress-strip">
+                <span>\u5230\u70B9\u8FDB\u5EA6 <b>${reachedCount} / ${rows.length}</b>\uFF08${percent(reachedCount, rows.length)}\uFF09</span>
+                <div class="rv-pbar"><i style="width:${percent(reachedCount, rows.length)}"></i></div>
+            </div>
+            ${table(
+          ["\u4E1A\u52A1\u70B9\u540D", "\u68C0\u67E5\u5185\u5BB9", "\u72B6\u6001", "\u68C0\u67E5\u7F3A\u53E3", "\u4E8B\u4EF6"],
+          rows.map((p2) => [
+            link("item/" + p2.id, esc(p2.name)),
+            esc(p2.objects.map((o) => `${o.name}\uFF08${o.method}\uFF09`).join("\u3001")),
+            badge(p2.reached ? "\u5DF2\u5230\u70B9" : "\u5F85\u5DE1\u68C0", p2.reached ? "safe" : "neutral"),
+            checks.filter((c) => pointId(c) === p2.id && gap(c)).map((c) => link("check/" + c.id, esc(c.name))).join("\u3001") || "\u2014",
+            open.filter((a) => a.pointId === p2.id).map((a) => link("item/" + a.id, esc(a.defect))).join("\u3001") || "\u2014"
+          ])
+        )}
+            ${bizAction("\u8FDB\u5165\u5DE1\u68C0\u7BA1\u7406", "\u5DE1\u68C0\u8DEF\u7EBF\u4E0E\u70B9\u4F4D\u7BA1\u7406", "/inspection/points", { taskId: id2 === all ? void 0 : id2 })}`
+      );
+    }
+    if (view === "check") {
+      const c = checks.find((x) => x.id === id2);
+      if (!c) return;
+      const p2 = plans.find((x) => x.id === c.scheduleId);
+      const tab = filter === "history" ? "history" : "result";
+      const hasNum = Number.isFinite(c.measured) && (Number.isFinite(c.threshold) || Array.isArray(c.threshold));
+      const thMax = Array.isArray(c.threshold) ? c.threshold[1] : c.threshold;
+      const body = tab === "history" ? `${trendChartSvg(c.history, { unit: c.unit, threshold: c.threshold })}
+               ${section("\u540C\u5BF9\u8C61\u5386\u53F2\u91C7\u6837\u8868", table(["\u65E5\u671F", "\u65F6\u95F4", "\u91C7\u6837\u7ED3\u679C", "\u72B6\u6001"], (c.history || []).map((h) => [
+        esc(h.date),
+        esc(h.time),
+        esc(String(h.value) + (Number.isFinite(h.value) && c.unit ? " " + c.unit : "")),
+        badge(h.status === "normal" ? "\u6B63\u5E38" : "\u5F02\u5E38", h.status === "normal" ? "safe" : "danger")
+      ])))}` : `${hasNum ? numericCriteriaChart({
+        measured: c.measured,
+        threshold: c.threshold,
+        min: Array.isArray(c.threshold) ? Math.floor(c.threshold[0] * 0.85) : 0,
+        max: Math.ceil(Math.max(c.measured, thMax) * 1.25),
+        unit: c.unit
+      }) : `<div class="rv-conclusion-card"><span>\u672C\u6B21\u7ED3\u8BBA</span><strong>${esc(c.conclusion || status(c))}</strong><small>\u5B9E\u6D4B\uFF1A${esc(measuredLabel(c))} \xB7 \u6807\u51C6\uFF1A${esc(c.standard || "\u5F85\u8865\u5145")}</small></div>`}
+               ${fields([
+        ["\u68C0\u67E5\u65B9\u6CD5", esc(c.method || "\u2014")],
+        ["\u5224\u5B9A\u6807\u51C6", esc(c.standard || "\u5F85\u8865\u5145")],
+        ["\u5E94\u68C0\u65F6\u95F4", esc(c.due)],
+        ["\u5B9E\u9645\u91C7\u96C6", esc(c.latest?.time || "\u6682\u65E0\u6267\u884C\u8BB0\u5F55")],
+        ["\u6240\u5C5E\u4EFB\u52A1", esc(p2?.name || c.scheduleId)],
+        ["\u6267\u884C\u8F66\u8F86", esc(p2?.robotId || "\u5F85\u5206\u914D")],
+        ["\u672C\u6B21\u8BC1\u636E", esc(c.latest?.evidence || (c.outcome === "missed" ? "\u6F0F\u68C0\u65E0\u672C\u6B21\u5F71\u50CF" : "\u65E0\u6709\u6548\u53D6\u8BC1"))],
+        ["\u7F3A\u5931/\u5931\u8D25\u539F\u56E0", esc(c.latest?.reason || (c.outcome === "missed" ? "\u672A\u5230\u8FBE\u6216\u672A\u6267\u884C\u68C0\u67E5" : "\u2014"))]
+      ])}`;
+      return card(
+        c.name,
+        `${c.id}\u3000\xB7\u3000${date}\u3000\xB7\u3000${status(c)}`,
+        `${tabs({ result: "\u672C\u6B21\u7ED3\u679C", history: "\u5386\u53F2\u8D8B\u52BF" }, tab, (k) => `check/${c.id}/${k}`)}
+            ${body}
+            ${bizAction("\u8FDB\u5165\u5DE1\u68C0\u68C0\u67E5", "\u5DE1\u68C0\u68C0\u67E5\u8BE6\u60C5", "/inspection/check-detail", { checkId: c.id, scheduleId: c.scheduleId, date }, [locateBtn(pointId(c))])}`,
+        pointId(c)
+      );
+    }
+    if (view === "execution") {
+      const w = data.workTickets.find((x) => x.executions.some((e2) => e2.id === id2));
+      if (!w) return;
+      const e = w.executions.find((x) => x.id === id2);
+      return card(
+        `${w.name} \xB7 \u770B\u62A4\u6267\u884C`,
+        `${id2}\u3000\xB7\u3000${w.ticketNo}`,
+        `<div class="rv-work-hero">${badge(w.workType || "\u4F5C\u4E1A\u770B\u62A4", "info")} ${w.workLevel ? badge(w.workLevel, w.workLevel.includes("\u4E00\u7EA7") ? "danger" : "warn") : ""} ${badge(e.verification, "safe")}</div>
+            ${fields([
+          ["\u4F5C\u4E1A\u533A\u57DF", esc(w.areaName)],
+          ["\u6267\u884C\u8F66\u8F86", esc(w.robotId || "\u2014")],
+          ["\u8BA1\u5212\u65F6\u6BB5", esc(w.window)],
+          ["\u5B9E\u9645\u6267\u884C", `${esc(e.startedAt)} \u2013 ${esc(e.endedAt || "\u8FDB\u884C\u4E2D")}`],
+          ["\u6838\u9A8C\u72B6\u6001", esc(e.verification)],
+          ["\u7559\u8BC1\u8BB0\u5F55", esc(e.evidence)]
+        ])}
+            ${bizAction("\u8FDB\u5165\u4F5C\u4E1A\u7968", "\u4F5C\u4E1A\u7968\u4E0E\u770B\u62A4\u8BE6\u60C5", "/work-permit/detail", { ticketNo: w.ticketNo, executionId: e.id }, [locateBtn(w.id)])}`,
+        w.id
+      );
+    }
+    if (view === "sample") {
+      const unit = data.businessOntology.units.find((u) => u.id === id2);
+      const item2 = unit?.comparisons.find((c) => c.system === filter);
+      if (!item2) return;
+      const diff = compareSamples(item2);
+      const rVal = item2.remote?.value, bVal = item2.robot?.value;
+      const maxV = Math.max(1, Math.abs(rVal || 0), Math.abs(bVal || 0)) * 1.15;
+      const row = (name, s29) => [name, s29?.time || "\u65F6\u95F4\u5F85\u6838", Number.isFinite(s29?.value) ? `${s29.value.toFixed(item2.precision)} ${s29.unit}` : "\u7F3A\u6570\u636E", badge(s29?.quality === "valid" ? "\u6709\u6548" : "\u5F85\u6838", s29?.quality === "valid" ? "safe" : "warn")];
+      return card(
+        `${unit.name} \xB7 ${item2.metric}`,
+        `${date}\u3000\xB7\u3000${filter} \u53CC\u6E90\u5BF9\u6BD4`,
+        `<div class="rv-chart-box">
+                <div class="rv-chart-head"><span>\u8FDC\u7AEF vs \u673A\u5668\u4EBA\u53CC\u503C\u5BF9\u6BD4</span><b>\u504F\u5DEE ${esc(diff.reason || `${diff.delta > 0 ? "+" : ""}${diff.delta} ${diff.unit}`)}</b></div>
+                <div class="rv-dual-bars">
+                    <div class="rv-dual-row"><span>\u8FDC\u7AEF \xB7 ${esc(filter)}</span><div><i style="width:${Math.min(100, rVal / maxV * 100).toFixed(1)}%;background:#7dd3fc"></i></div><b>${rVal?.toFixed(item2.precision)} ${esc(item2.remote?.unit || "")}</b></div>
+                    <div class="rv-dual-row"><span>\u673A\u5668\u4EBA\u91C7\u96C6</span><div><i style="width:${Math.min(100, bVal / maxV * 100).toFixed(1)}%;background:#f5c26b"></i></div><b>${bVal?.toFixed(item2.precision)} ${esc(item2.robot?.unit || "")}</b></div>
+                </div>
+            </div>
+            ${dualTrendSvg(item2.history, item2.precision, item2.remote?.unit || "")}
+            ${table(["\u6765\u6E90", "\u91C7\u6837\u65F6\u95F4", "\u91C7\u6837\u503C", "\u8D28\u91CF"], [row("\u8FDC\u7AEF \xB7 " + filter, item2.remote), row("\u673A\u5668\u4EBA", item2.robot)])}
+            ${fields([["\u504F\u5DEE\uFF08\u673A\u5668\u4EBA\u51CF\u8FDC\u7AEF\uFF09", esc(diff.reason || `${diff.delta > 0 ? "+" : ""}${diff.delta} ${diff.unit}`)], ["\u5224\u5B9A\u9608\u503C", "\u672A\u63D0\u4F9B\uFF08\u4EC5\u5C55\u793A\u6570\u503C\u504F\u5DEE\uFF0C\u4E0D\u4E0B\u8D85\u9650\u7ED3\u8BBA\uFF09"]])}
+            ${bizAction("\u8FDB\u5165\u88C5\u7F6E\u76D1\u6D4B", "\u88C5\u7F6E\u76D1\u6D4B\u4E0E\u6BD4\u5BF9", "/process/monitor", { unitId: unit.id, system: filter, metric: item2.metric, date })}`
+      );
+    }
+    if (view === "charge") {
+      const s29 = data.chargingSchedules[Number(id2)];
+      if (!s29) return;
+      const planState = time < s29.window.slice(0, 5) ? "\u5F85\u6267\u884C" : time >= s29.window.slice(-5) ? "\u65F6\u6BB5\u5DF2\u7ED3\u675F" : "\u5145\u7535\u65F6\u6BB5\u5185";
+      return card(
+        `\u5145\u7535\u5B89\u6392 \xB7 ${s29.robotId}`,
+        `${s29.window}\u3000\xB7\u3000${date}`,
+        `${scheduleGantt(data.robots.filter((r) => r.id === s29.robotId), data)}
+            ${fields([["\u8F66\u8F86", esc(s29.robotId)], ["\u5145\u7535\u7AD9\u70B9", esc(s29.dockId)], ["\u8BA1\u5212\u65F6\u6BB5", esc(s29.window)], ["\u5F53\u524D\u72B6\u6001", badge(planState, planState === "\u5145\u7535\u65F6\u6BB5\u5185" ? "safe" : "info")], ["\u5145\u7535\u66F2\u7EBF", "\u5B9E\u65F6\u5145\u7535\u529F\u7387\u672A\u63A5\u5165\uFF08\u4E0D\u753B\u865A\u6784\u66F2\u7EBF\uFF09"]])}
+            ${bizAction("\u8FDB\u5165\u5145\u7535\u7BA1\u7406", "\u5145\u7535\u7AD9\u4E0E\u8865\u80FD\u7BA1\u7406", "/charging/schedule", { robotId: s29.robotId, dockId: s29.dockId, window: s29.window, date }, [locateBtn(s29.dockId)])}`,
+        s29.dockId
+      );
+    }
+    if (view !== "item") return;
+    const alertItem = data.alerts.find((a) => a.id === id2);
+    if (alertItem) {
+      const eType = eventTypeOf(alertItem);
+      const typeLabel = eventTypeLabels[eType];
+      const lvlLabel = levelLabels[alertItem.level] || "\u5F85\u6838";
+      const vid = alertItem.video || { status: "missing", reason: "\u5F53\u524D\u4E8B\u4EF6\u672A\u5173\u8054\u89C6\u9891\u7247\u6BB5" };
+      const crit = alertItem.criteria || {};
+      const criteriaVisual = (crit.kind === "spectrum" ? spectrumChart(crit) : crit.kind === "numeric" ? numericCriteriaChart(crit) : `<div class="rv-conclusion-card is-rec">
+                    <span>\u8BC6\u522B\u4E0E\u5224\u5B9A\u4F9D\u636E</span>
+                    <strong>${esc(crit.measuredText || alertItem.eviResult)}</strong>
+                    <small>\u6807\u51C6\uFF1A${esc(crit.standardText || "\u5F85\u8865\u5145")}</small>
+                </div>`) + (crit.sensorSeries?.length ? sensorLineChartSvg(crit.sensorSeries, {
+        title: crit.sensorTitle || "\u4F20\u611F\u5668\u5B9E\u65F6\u66F2\u7EBF",
+        unit: crit.unit || "",
+        threshold: crit.threshold,
+        warnThreshold: crit.warnThreshold,
+        alarmThreshold: crit.alarmThreshold
+      }) : "");
+      const videoPane = vid.status === "ready" ? `<div class="rv-video-shell" data-video-player="${esc(alertItem.id)}">
+                <div class="rv-video-stage">
+                    <canvas class="rv-video-canvas" width="640" height="360"></canvas>
+                    <span class="rv-video-demo-tag">\u6F14\u793A\u89C6\u9891 \xB7 \u6A21\u62DF\u56DE\u653E</span>
+                    <button type="button" class="rv-video-bigplay" data-v-play aria-label="\u64AD\u653E\u4E8B\u4EF6\u89C6\u9891">\u25B6</button>
+                </div>
+                <div class="rv-video-controls">
+                    <button type="button" class="rv-v-btn" data-v-play aria-label="\u64AD\u653E\u6216\u6682\u505C">\u25B6</button>
+                    <span class="rv-v-time" data-v-time>00:${String(vid.eventOffset || 0).padStart(2, "0")} / 00:${String(vid.duration || 30).padStart(2, "0")}</span>
+                    <div class="rv-v-scrubber" data-v-scrub role="slider" aria-label="\u89C6\u9891\u8FDB\u5EA6" tabindex="0">
+                        <div class="rv-v-prog" data-v-prog style="width:${Math.round((vid.eventOffset || 0) / (vid.duration || 30) * 100)}%"></div>
+                        <i class="rv-v-marker" style="left:${Math.round((vid.eventOffset || 0) / (vid.duration || 30) * 100)}%" title="\u4E8B\u4EF6\u53D1\u751F\u65F6\u523B ${esc(alertItem.time)}"></i>
+                    </div>
+                    <button type="button" class="rv-v-btn" data-v-full title="\u5168\u753B\u9762\u67E5\u770B">\u26F6</button>
+                </div>
+                <div class="rv-video-meta">
+                    <span>\u673A\u4F4D\uFF1A${esc(vid.camera)}</span>
+                    <span>\u8986\u76D6\u65F6\u6BB5\uFF1A${esc(vid.coverage)}</span>
+                    ${(vid.channels?.length || 0) > 1 ? `<span class="rv-v-channels">${vid.channels.map((ch, idx) => `<button type="button" class="rv-v-ch${idx === 0 ? " is-active" : ""}" data-v-ch="${esc(ch.id)}">${esc(ch.label)}</button>`).join("")}</span>` : ""}
+                </div>
+            </div>` : `<div class="rv-video-gap">
+                <div class="rv-video-gap-icon">\u{1F3AC}</div>
+                <strong>${vid.status === "none" ? "\u65E0\u76F8\u5173\u73B0\u573A\u89C6\u9891" : "\u89C6\u9891\u8BC1\u636E\u7F3A\u53E3\uFF08\u672A\u751F\u6210\u6709\u6548\u5F55\u50CF\uFF09"}</strong>
+                <p>${esc(vid.reason || "\u5F53\u524D\u4E8B\u4EF6\u5C1A\u672A\u63A5\u5165\u5F55\u50CF\u7247\u6BB5\uFF0C\u5DF2\u4FDD\u7559\u5B9E\u6D4B\u4E0E\u89C4\u5219\u5224\u636E\u4F9B\u6838\u9A8C\u3002")}</p>
+                <div class="rv-video-gap-meta"><span>\u6765\u6E90\u673A\u4F4D\uFF1A${esc(vid.camera || "\u2014")}</span><span>\u91C7\u96C6\u65F6\u95F4\uFF1A${esc(vid.capturedAt || alertItem.time)}</span></div>
+                ${vid.status === "missing" ? `<button type="button" class="rv-sec-btn" data-v-retry>\u91CD\u8BD5\u62C9\u53D6\u5F55\u50CF</button>` : ""}
+            </div>`;
+      const timelineHtml = (alertItem.timeline || []).length ? `<div class="rv-ev-timeline">
+                ${alertItem.timeline.map((step) => `<div class="rv-tl-node is-${step.status || "info"}"><time>${esc(step.time)}</time><span>${esc(step.label)}</span></div>`).join("")}
+            </div>` : "";
+      const locateTarget = alertItem.pointId || alertItem.apId || (alertItem.coords ? alertItem.id : null);
+      const canLocate = Boolean(locateTarget && (alertItem.coords || features.some((f) => f.id === locateTarget && f.coords)));
+      return evidence(
+        alertItem.defect,
+        `${badge(typeLabel, eType === "warning" ? "warn" : "danger")} ${badge(lvlLabel, alertItem.level === "danger" ? "danger" : alertItem.level === "warn" ? "warn" : "info")} ${badge(alertItem.state || "\u72B6\u6001\u5F85\u6838", "neutral")} <span>${esc(alertItem.id)}</span> <time>${date} ${esc(alertItem.time)}</time>`,
+        `<div class="rv-evidence-grid">
+                <div class="rv-evidence-left">${videoPane}</div>
+                <div class="rv-evidence-right">
+                    <div class="rv-conclusion-box">
+                        <span class="rv-kicker">AI\u7ED3\u8BBA\u6458\u8981</span>
+                        <p>${esc(crit.conclusion || alertItem.eviResult)}</p>
+                    </div>
+                    ${criteriaVisual}
+                    ${fields([
+          ["\u8BBE\u5907\u4E0E\u4F4D\u7F6E", `${esc(alertItem.device)} \xB7 ${esc(alertItem.loc)}`],
+          ["\u4E8B\u4EF6\u6765\u6E90", esc(alertItem.source || "\u8FB9\u5DE1\u8FB9\u68C0")],
+          ["\u89C4\u5219 / \u6A21\u578B", esc(crit.ruleSource || "\u89C4\u5219\u6765\u6E90\u5F85\u63A5\u5165")],
+          ["\u4E0A\u6B21\u8BB0\u5F55", `${esc(alertItem.lastTime)} \xB7 ${esc(alertItem.lastResult)}`],
+          ["\u5F53\u524D\u5904\u7F6E\u72B6\u6001", badge(alertItem.state || "\u5F85\u6838", alertItem.state === "\u5DF2\u53D1\u5355\u5904\u7F6E" ? "info" : "warn")],
+          ["\u5EFA\u8BAE\u52A8\u4F5C", esc(alertItem.next || "\u8FDB\u5165\u4E1A\u52A1\u7CFB\u7EDF\u6838\u67E5")]
+        ])}
+                </div>
+            </div>
+            ${timelineHtml ? section("\u672C\u6B21\u4E8B\u4EF6\u72B6\u6001\u65F6\u95F4\u8F74", timelineHtml) : ""}
+            ${bizAction(
+          eType === "warning" ? "\u8FDB\u5165\u9884\u8B66\u6838\u67E5" : "\u8FDB\u5165\u544A\u8B66\u5904\u7F6E",
+          eType === "warning" ? "\u9884\u8B66\u6838\u67E5\u5DE5\u4F5C\u53F0" : "\u544A\u8B66\u5904\u7F6E\u5DE5\u4F5C\u53F0",
+          eType === "warning" ? "/warnings/verify" : "/alerts/handle",
+          { eventId: alertItem.id, eventType: eType, date },
+          [
+            canLocate ? locateBtn(locateTarget) : '<span class="rv-loc-none">\u65E0\u5730\u56FE\u5750\u6807\uFF08\u88C5\u7F6E\u8D8B\u52BF\uFF09</span>',
+            vid.status === "ready" ? '<button type="button" class="rv-sec-btn" data-v-full>\u5168\u753B\u9762\u89C6\u9891</button>' : ""
+          ]
+        )}`,
+        canLocate ? locateTarget : null
+      );
+    }
+    const p = plans.find((x) => x.id === id2 || x.taskId === id2);
+    if (p) {
+      const task = data.tasks[p.taskId];
+      const pts = features.filter((f) => f.kind === "point" && f.taskId === p.taskId);
+      const cs2 = taskChecks(p);
+      const as2 = p.taskId ? open.filter((a) => a.taskId === p.taskId) : [];
+      const reached = pts.filter((x) => x.reached).length;
+      const tab = ["results", "events", "process"].includes(filter) ? filter : "results";
+      const counts = { valid: 0, missed: 0, blocked: 0, unknown: 0, pending: 0 };
+      for (const c of cs2) counts[c.outcome]++;
+      const future = cs2.filter((c) => c.outcome === "pending").sort((a, b) => a.due.localeCompare(b.due))[0];
+      const tabBody = tab === "events" ? as2.length ? eventRowTable(as2) : '<p class="rv-empty">\u672C\u4EFB\u52A1\u5F53\u524D\u65E0\u672A\u95ED\u73AF\u544A\u8B66\u6216\u9884\u8B66</p>' : tab === "process" ? task?.timeline?.nodes?.length ? `<div class="rv-ev-timeline is-vertical">${task.timeline.nodes.map((n) => `<div class="rv-tl-node is-${n.status === "danger" ? "danger" : n.status === "warn" ? "warn" : "info"}"><time>${esc(n.time)}</time><span><b>${esc(n.name)}</b> ${esc(n.res || "")}</span></div>`).join("")}</div>` : '<p class="rv-empty">\u6682\u65E0\u6267\u884C\u8FC7\u7A0B\u8BB0\u5F55</p>' : cs2.length ? checkTable(cs2) : '<p class="rv-empty">\u8BA1\u5212\u68C0\u67E5\u6E05\u5355\u5C1A\u672A\u63D0\u4F9B</p>';
+      const isUnassigned = p.state === "pending" && !p.robotId;
+      return card(
+        p.name,
+        `${p.id}${p.taskId ? " \xB7 " + p.taskId : ""}\u3000\xB7\u3000${PATROL_STATUS[p.state]}`,
+        `<div class="rv-dual-progress">
+                ${task ? `<div class="rv-prog-item">
+                    <div><span>\u5230\u70B9\u8FDB\u5EA6</span><b>\u5DF2\u5230 ${reached} / ${pts.length} \u70B9\uFF08${task.prog || "\u2014"}\uFF09</b></div>
+                    <div class="rv-pbar"><i style="width:${task.prog || "0%"}"></i></div>
+                </div>` : ""}
+                <div class="rv-prog-item">
+                    <div><span>\u68C0\u67E5\u7ED3\u679C\uFF08${cs2.length ? `\u6709\u6548 ${counts.valid} / \u5171 ${cs2.length}` : "\u6E05\u5355\u672A\u63D0\u4F9B"}\uFF09</span><b>${cs2.length ? `\u7F3A\u53E3 ${counts.missed + counts.blocked} \u9879` : "\u7F3A\u53E3\uFF1A\u6E05\u5355\u672A\u63D0\u4F9B"}</b></div>
+                    ${stackedBarChart(cs2.length ? [{ label: "\u672C\u4EFB\u52A1", total: cs2.length, counts, rightText: percent(counts.valid, cs2.length) }] : [], { empty: "\u8BA1\u5212\u68C0\u67E5\u6E05\u5355\u5C1A\u672A\u63D0\u4F9B" })}
+                </div>
+            </div>
+            ${fields([
+          ["\u8BA1\u5212\u65F6\u6BB5", esc(p.window)],
+          ["\u6267\u884C\u8F66\u8F86", `${esc(p.type)} \xB7 ${esc(p.robotId || "\u5F85\u5206\u914D")}`],
+          ["\u5F53\u524D\u9636\u6BB5", esc(task?.stage || PATROL_STATUS[p.state])],
+          ["\u4E0B\u4E00\u68C0\u67E5\u9879", !cs2.length ? "\u6E05\u5355\u672A\u63D0\u4F9B" : future ? `${esc(future.due)} \xB7 ${esc(future.name)}` : "\u65E0\u5F85\u68C0\u9879"]
+        ])}
+            ${tabs({ results: `\u68C0\u67E5\u7ED3\u679C (${cs2.length})`, events: `\u672C\u4EFB\u52A1\u4E8B\u4EF6 (${as2.length})`, process: "\u6267\u884C\u8FC7\u7A0B" }, tab, (k) => `item/${p.id}/${k}`)}
+            ${tabBody}
+            ${bizAction(
+          isUnassigned ? "\u8FDB\u5165\u8C03\u5EA6\u53F0" : "\u8FDB\u5165\u5DE1\u68C0\u7BA1\u7406",
+          isUnassigned ? "\u673A\u5668\u4EBA\u8C03\u5EA6\u53F0" : "\u5DE1\u68C0\u4EFB\u52A1\u7BA1\u7406",
+          isUnassigned ? "/dispatch/assign" : "/inspection/task-detail",
+          { planId: p.id, taskId: p.taskId, date },
+          [locateBtn(p.taskId)]
+        )}`,
+        p.taskId
+      );
+    }
+    const item = features.find((f) => f.id === id2);
+    const objPoint = !item && features.find((f) => f.objects?.some((o) => o.id === id2));
+    if (objPoint) {
+      const o = objPoint.objects.find((x) => x.id === id2);
+      const objChecks = checks.filter((c) => c.objectId === id2);
+      const primaryCheck = objChecks[0];
+      const tab = filter === "history" ? "history" : "result";
+      return card(
+        `${o.name} \xB7 ${o.method}`,
+        `${objPoint.name}\u3000\xB7\u3000${o.id}`,
+        `${tabs({ result: "\u672C\u6B21\u7ED3\u679C", history: "\u5386\u53F2\u8D8B\u52BF" }, tab, (k) => `item/${o.id}/${k}`)}
+            ${tab === "history" ? trendChartSvg(primaryCheck?.history, { unit: primaryCheck?.unit, threshold: primaryCheck?.threshold }) : primaryCheck ? `${Number.isFinite(primaryCheck.measured) && Number.isFinite(primaryCheck.threshold) ? numericCriteriaChart({ measured: primaryCheck.measured, threshold: primaryCheck.threshold, min: 0, max: Math.ceil(Math.max(primaryCheck.measured, primaryCheck.threshold) * 1.25), unit: primaryCheck.unit }) : `<div class="rv-conclusion-card"><span>\u672C\u6B21\u7ED3\u8BBA</span><strong>${esc(primaryCheck.conclusion || status(primaryCheck))}</strong><small>\u5B9E\u6D4B\uFF1A${esc(measuredLabel(primaryCheck))} \xB7 \u6807\u51C6\uFF1A${esc(primaryCheck.standard || "\u5F85\u8865\u5145")}</small></div>`}
+                       ${fields([["\u6240\u5728\u70B9\u4F4D", esc(objPoint.name)], ["\u68C0\u67E5\u65B9\u6CD5", esc(o.method)], ["\u5E94\u68C0\u65F6\u95F4", esc(primaryCheck.due)], ["\u5B9E\u9645\u91C7\u96C6", esc(primaryCheck.latest?.time || "\u6682\u65E0\u6267\u884C")]])}` : '<p class="rv-empty">\u5F53\u524D\u5BF9\u8C61\u5C1A\u65E0\u672C\u6B21\u68C0\u67E5\u8BB0\u5F55</p>'}
+            ${bizAction("\u8FDB\u5165\u5DE1\u68C0\u68C0\u67E5", "\u5BF9\u8C61\u5DE1\u68C0\u68C0\u67E5", "/inspection/object-check", { pointId: objPoint.id, objectId: o.id, date }, [locateBtn(objPoint.id)])}`,
+        objPoint.id
+      );
+    }
+    if (!item) return;
+    if (item.kind === "point") {
+      const ptChecks = checks.filter((c) => pointId(c) === id2);
+      const sortedChecks = [...ptChecks].sort((a, b) => {
+        const rank = (c) => c.conclusion?.includes("\u5F02\u5E38") || gap(c) ? 0 : 1;
+        return rank(a) - rank(b);
+      });
+      const tab = filter === "history" ? "history" : "result";
+      const selectedObjId = range !== "day" && item.objects.some((o) => o.id === range) ? range : sortedChecks[0]?.objectId || item.objects[0]?.id;
+      const selectedObj = item.objects.find((o) => o.id === selectedObjId);
+      const activeCheck = ptChecks.find((c) => c.objectId === selectedObjId) || null;
+      const objTabs = item.objects.length > 1 ? `<div class="rv-obj-pills">${item.objects.map(
+        (o) => `<button type="button" class="rv-pill${o.id === selectedObjId ? " is-active" : ""}" data-review="item/${esc(id2)}/${tab}/${esc(o.id)}">${esc(o.name)} \xB7 ${esc(o.method)}</button>`
+      ).join("")}</div>` : "";
+      const matrixRows = item.objects.map((o) => {
+        const c = ptChecks.find((x) => x.objectId === o.id);
+        return [
+          esc(o.name),
+          esc(o.method),
+          c ? esc(measuredLabel(c)) : "\u6682\u65E0\u8BB0\u5F55",
+          c ? esc(c.standard || "\u5F85\u8865\u5145") : "\u2014",
+          c ? badge(c.conclusion || status(c), c.conclusion?.includes("\u5F02\u5E38") || gap(c) ? "danger" : c.outcome === "valid" ? "safe" : "neutral") : badge("\u65E0\u8BB0\u5F55", "muted"),
+          c ? esc(c.latest?.time || c.due) : "\u2014"
+        ];
+      });
+      const timeDesc = activeCheck?.due ? `\u5E94\u68C0 ${activeCheck.due}` : item.plannedTime ? `\u8BA1\u5212\u68C0\u67E5 ${item.plannedTime}` : "\u5F53\u524D\u5BF9\u8C61\u65E0\u5E94\u68C0\u65F6\u95F4";
+      const body = tab === "history" ? `${objTabs}
+               ${activeCheck ? `${trendChartSvg(activeCheck.history, { unit: activeCheck.unit, threshold: activeCheck.threshold })}
+                       ${activeCheck.history?.length ? section("\u91C7\u6837\u660E\u7EC6\u6838\u5BF9", table(["\u65E5\u671F", "\u65F6\u95F4", "\u6570\u503C / \u7ED3\u679C", "\u72B6\u6001"], activeCheck.history.map((h) => [
+        esc(h.date),
+        esc(h.time),
+        esc(String(h.value) + (Number.isFinite(h.value) && activeCheck.unit ? " " + activeCheck.unit : "")),
+        badge(h.status === "normal" ? "\u6B63\u5E38" : "\u5F02\u5E38", h.status === "normal" ? "safe" : "danger")
+      ]))) : ""}` : `<p class="rv-empty">\u5F53\u524D\u6240\u9009\u5BF9\u8C61\uFF08${esc(selectedObj?.name || selectedObjId || "\u672A\u6307\u5B9A")}\uFF09\u6682\u65E0\u5386\u53F2\u91C7\u6837\u8BB0\u5F55</p>`}` : `${objTabs}
+               ${activeCheck ? Number.isFinite(activeCheck.measured) && (Number.isFinite(activeCheck.threshold) || Array.isArray(activeCheck.threshold)) ? numericCriteriaChart({
+        measured: activeCheck.measured,
+        threshold: activeCheck.threshold,
+        min: Array.isArray(activeCheck.threshold) ? Math.floor(activeCheck.threshold[0] * 0.85) : 0,
+        max: Math.ceil(Math.max(activeCheck.measured, Array.isArray(activeCheck.threshold) ? activeCheck.threshold[1] : activeCheck.threshold) * 1.25),
+        unit: activeCheck.unit
+      }) : `<div class="rv-conclusion-card"><span>${esc(activeCheck.name)} \xB7 \u672C\u6B21\u7ED3\u8BBA</span><strong>${esc(activeCheck.conclusion || status(activeCheck))}</strong><small>\u5B9E\u6D4B\uFF1A${esc(measuredLabel(activeCheck))} \xB7 \u6807\u51C6\uFF1A${esc(activeCheck.standard || "\u5F85\u8865\u5145")}</small></div>` : `<p class="rv-empty">\u5F53\u524D\u6240\u9009\u5BF9\u8C61\uFF08${esc(selectedObj?.name || selectedObjId || "\u672A\u6307\u5B9A")}\uFF09\u6682\u65E0\u672C\u6B21\u68C0\u67E5\u8BB0\u5F55\uFF08\u672A\u53D6\u8BC1\uFF09</p>`}
+               ${section("\u8BE5\u70B9\u5BF9\u8C61\u68C0\u67E5\u7ED3\u679C\u77E9\u9635", table(["\u5BF9\u8C61", "\u65B9\u6CD5", "\u5B9E\u6D4B", "\u5224\u5B9A\u6807\u51C6", "\u7ED3\u8BBA", "\u65F6\u95F4"], matrixRows))}`;
+      return card(
+        item.name,
+        `${item.reached ? "\u5DF2\u5230\u70B9" : "\u5F85\u5230\u70B9"}\u3000\xB7\u3000${timeDesc}\u3000\xB7\u3000${item.id}`,
+        `${tabs({ result: "\u672C\u6B21\u7ED3\u679C", history: "\u5386\u53F2\u8D8B\u52BF" }, tab, (k) => `item/${id2}/${k}/${selectedObjId || "day"}`)}
+            ${body}
+            ${bizAction("\u8FDB\u5165\u5DE1\u68C0\u68C0\u67E5", "\u70B9\u4F4D\u5DE1\u68C0\u68C0\u67E5", "/inspection/point-check", { pointId: id2, objectId: selectedObjId, date }, [locateBtn(id2)])}`,
+        id2
+      );
+    }
+    if (item.kind === "robot") {
+      const task = item.taskId ? data.tasks[item.taskId] : null;
+      const guards = data.workTickets.filter((w) => w.robotId === id2 && w.state === "guarding");
+      return card(
+        `${id2} \xB7 ${item.robotType}`,
+        `${item.model}\u3000\xB7\u3000${item.online === true ? "\u5728\u7EBF" : item.online === false ? "\u79BB\u7EBF" : "\u5F85\u6838"}\u3000\xB7\u3000${item.label}`,
+        `<div class="rv-robot-hero">
+                <div class="rv-robot-bat"><span>\u5269\u4F59\u7535\u91CF</span><div class="rv-bat is-lg"><i style="width:${item.battery ?? 0}%"></i><b>${item.battery ?? "\u2014"}%</b></div></div>
+                <div><span>\u8C03\u5EA6\u5224\u65AD</span>${dispatchBadge(item, data)}</div>
+            </div>
+            ${scheduleGantt([item], data)}
+            ${fields([
+          ["\u5F53\u524D\u5DE1\u68C0", esc(task ? `${task.taskName}\uFF08${task.prog || "\u8FDB\u884C\u4E2D"}\uFF09` : "\u65E0\u6267\u884C\u5DE1\u68C0")],
+          ["\u5F53\u524D\u9636\u6BB5", esc(task?.stage || item.label)],
+          ["\u5E76\u884C\u770B\u62A4", esc(guards.map((w) => `${w.name}\uFF08${w.workLevel || w.window}\uFF09`).join("\u3001") || "\u65E0")],
+          ["\u91CC\u7A0B\u7EDF\u8BA1", `\u4ECA\u65E5 ${item.dayKm ?? "\u2014"} km \xB7 \u7D2F\u8BA1 ${item.totalKm?.toLocaleString("en-US") || "\u5F85\u6838"} km`]
+        ])}
+            <p class="rv-hint">\u8FDC\u7A0B\u9A7E\u9A76\u4E0E\u4E91\u53F0\u63A7\u5236\u8BF7\u5728\u4E1A\u52A1\u7CFB\u7EDF\u63A7\u5236\u53F0\u6267\u884C\uFF0C\u5927\u5C4F\u4E0D\u63D0\u4F9B\u76F4\u63A5\u63A7\u5236\u64CD\u4F5C\u3002</p>
+            ${bizAction("\u8FDB\u5165\u8C03\u5EA6\u53F0", "\u673A\u5668\u4EBA\u8C03\u5EA6\u53F0", "/dispatch/robot", { robotId: id2, date }, [
+          locateBtn(id2),
+          `<button type="button" class="rv-sec-btn" data-biz-jump="${esc(JSON.stringify({ label: "\u8FDB\u5165\u8FDC\u7A0B\u63A7\u5236", system: "\u673A\u5668\u4EBA\u8FDC\u7A0B\u63A7\u5236\u53F0", targetPath: "/remote-control", params: { robotId: id2 } }))}">\u8FDB\u5165\u8FDC\u7A0B\u63A7\u5236 \u2197</button>`
+        ])}`,
+        id2
+      );
+    }
+    if (item.kind === "work") {
+      const exec = item.executions?.at(-1);
+      const [ps2, pe] = (item.window || "09:00\u201311:30").split("\u2013");
+      const pStart = dateMinutes(ps2), pEnd = dateMinutes(pe);
+      const span = Math.max(1, pEnd - pStart);
+      let actualLeft = 0, actualWidth = 0, actualLabel = "\u5C1A\u672A\u5F00\u59CB";
+      if (exec?.startedAt) {
+        const aStart = dateMinutes(exec.startedAt);
+        const aEnd = exec.endedAt ? dateMinutes(exec.endedAt) : dateMinutes(time);
+        actualLeft = Math.max(0, Math.min(100, (aStart - pStart) / span * 100));
+        actualWidth = Math.max(0, Math.min(100 - actualLeft, (aEnd - aStart) / span * 100));
+        const pctText = `${Math.round(actualWidth * 10) / 10}%`;
+        actualLabel = `${exec.startedAt}\u2013${exec.endedAt || "\u8FDB\u884C\u4E2D"}\uFF08${pctText}\uFF09`;
+      }
+      return card(
+        item.name,
+        `${WORK_STATUS[item.state]}\u3000\xB7\u3000${item.ticketNo}`,
+        `<div class="rv-work-hero">
+                ${badge(item.workType || "\u7279\u6B8A\u4F5C\u4E1A", "info")}
+                ${item.workLevel ? badge(item.workLevel, item.workLevel.includes("\u4E00\u7EA7") ? "danger" : "warn") : badge("\u4F5C\u4E1A\u7EA7\u522B\u672A\u63D0\u4F9B", "muted")}
+                ${badge(exec?.verification || "\u5F85\u6838\u9A8C", exec?.verification?.includes("\u5DF2\u6838\u9A8C") ? "safe" : "warn")}
+            </div>
+            <div class="rv-chart-box">
+                <div class="rv-chart-head"><span>\u8BA1\u5212 vs \u5B9E\u9645\u770B\u62A4\u65F6\u95F4\u8F74\uFF08\u622A\u6B62 ${esc(time)}\uFF09</span></div>
+                <div class="rv-work-tl">
+                    <div><span>\u8BA1\u5212\u65F6\u6BB5</span><div class="rv-pbar"><i style="width:100%;background:#38bdf8"></i></div><b>${esc(ps2)}\u2013${esc(pe)}</b></div>
+                    <div><span>\u5B9E\u9645\u770B\u62A4</span><div class="rv-pbar"><i style="margin-left:${actualLeft.toFixed(1)}%;width:${actualWidth.toFixed(1)}%;background:#f59e0b"></i></div><b>${esc(actualLabel)}</b></div>
+                </div>
+            </div>
+            ${fields([
+          ...item.keyAttrs || [],
+          ["\u4F5C\u4E1A\u533A\u57DF", esc(item.areaName)],
+          ["\u770B\u62A4\u65B9\u5F0F", esc(item.method)],
+          ["\u6267\u884C\u8F66\u8F86", esc(item.robotId || "\u5F85\u5206\u914D")],
+          ["\u6838\u9A8C\u4E0E\u7559\u8BC1", exec ? `${esc(exec.verification)} \xB7 ${esc(exec.evidence)}` : "\u5C1A\u672A\u6267\u884C"]
+        ])}
+            ${bizAction("\u8FDB\u5165\u4F5C\u4E1A\u7968", "\u4F5C\u4E1A\u7968\u4E0E\u770B\u62A4\u7BA1\u7406", "/work-permit/detail", { ticketNo: item.ticketNo, workId: item.id, date }, [locateBtn(id2)])}`,
+        id2
+      );
+    }
+    if (item.kind === "ap") {
+      const incident = open.find((a) => a.apId === id2);
+      const isOffline = item.online === false || item.status === "danger";
+      const statusBand = item.statusHistory?.length ? `<div class="rv-ribbon-box">
+                <div class="rv-chart-head"><span>\u5728\u7EBF\u72B6\u6001\u91C7\u6837\u65F6\u95F4\u5E26</span></div>
+                <div class="rv-ribbon">
+                    ${item.statusHistory.map((h) => `<div class="rv-ribbon-item is-${h.online ? "normal" : "danger"}"><b>${h.online ? "\u5728\u7EBF" : "\u79BB\u7EBF"}</b><small>${esc(h.time)}</small></div>`).join("")}
+                </div>
+            </div>` : `<p class="rv-empty">\u5728\u7EBF\u72B6\u6001\u5386\u53F2\u91C7\u6837\u672A\u63A5\u5165\uFF0C\u6682\u4E0D\u7ED8\u5236\u72B6\u6001\u65F6\u95F4\u5E26\uFF08\u4EE5\u4E0B\u4EC5\u5C55\u793A\u6700\u8FD1\u4E0A\u62A5\u4FE1\u606F\u4E0E\u5F53\u524D\u4E8B\u4EF6\uFF09\u3002</p>`;
+      return card(
+        item.name,
+        `${id2}\u3000\xB7\u3000${isOffline ? "\u79BB\u7EBF" : "\u5728\u7EBF"}`,
+        `${statusBand}
+            ${fields([
+          ["\u6240\u5728\u533A\u57DF", `${esc(item.area)} \u533A`],
+          ["\u4FE1\u53F7\u5F3A\u5EA6\uFF08\u4E0A\u6B21\u91C7\u6837\uFF09", esc(item.signal)],
+          ["\u63A5\u5165\u7EC8\u7AEF\uFF08\u4E0A\u6B21\u91C7\u6837\uFF09", esc(item.users)],
+          ["\u91C7\u6837\u65F6\u95F4", esc(item.sampledAt || "\u672A\u63D0\u4F9B")],
+          ["\u6700\u540E\u5728\u7EBF / \u72B6\u6001", isOffline ? `${esc(incident?.lastTime || "\u5F85\u6838")}\uFF08\u79BB\u7EBF\u65F6\u957F\u5F85\u6838\uFF09` : esc(item.uptime)]
+        ])}
+            ${incident ? section("\u5F53\u524D\u8BBE\u5907\u4E8B\u4EF6", eventRowTable([incident])) : ""}
+            ${bizAction("\u8FDB\u5165\u8BBE\u5907\u76D1\u6D4B", "\u901A\u4FE1\u4E0E\u7F51\u7EDC\u8BBE\u5907\u76D1\u6D4B", "/devices/ap-detail", { apId: id2, date }, [locateBtn(id2)])}`,
+        id2
+      );
+    }
+    if (item.kind === "dock") {
+      const dockScheds = data.chargingSchedules.filter((s29) => s29.dockId === id2);
+      return card(
+        item.name,
+        `${id2}\u3000\xB7\u3000\u5145\u7535\u7AD9`,
+        `${fields([
+          ["\u5F53\u524D\u5360\u7528", esc(item.bot || "\u5F85\u6838")],
+          ["\u6392\u961F\u8F66\u8F86", esc(item.queueCount ?? "\u5F85\u6838")],
+          ["\u7AD9\u70B9\u7535\u538B", esc(item.voltage || "\u5F85\u6838")],
+          ["\u4E0A\u6B21\u670D\u52A1\u8F66\u8F86", esc(item.lastRobot || "\u2014")]
+        ])}
+            ${section("\u5F53\u65E5\u5145\u7535\u6392\u671F", dockScheds.length ? table(["\u8F66\u8F86", "\u8BA1\u5212\u65F6\u6BB5", "\u72B6\u6001"], dockScheds.map((s29) => [
+          esc(s29.robotId),
+          esc(s29.window),
+          badge(time < s29.window.slice(0, 5) ? "\u5F85\u6267\u884C" : time >= s29.window.slice(-5) ? "\u5DF2\u7ED3\u675F" : "\u65F6\u6BB5\u5185", "info")
+        ])) : '<p class="rv-empty">\u5F53\u65E5\u6682\u65E0\u5145\u7535\u6392\u671F</p>')}
+            ${bizAction("\u8FDB\u5165\u5145\u7535\u7BA1\u7406", "\u5145\u7535\u7AD9\u8FD0\u7EF4\u7BA1\u7406", "/charging/dock", { dockId: id2, date }, [locateBtn(id2)])}`,
+        id2
+      );
+    }
   }
 
   // safety-dashboard/site-map.js
@@ -15803,12 +16917,21 @@ void main() {
     pin.className = `site-pin pin-${item.kind}`;
     pin.dataset.feature = item.id;
     pin.dataset.status = item.state || item.status || "";
-    const details = [layerNames[item.kind], item.id, item.name, item.label];
-    if (item.kind === "point") details.push(item.parkingId, `${item.objects.length} \u4E2A\u5DE1\u68C0\u5BF9\u8C61`, item.reached ? "\u5DF2\u5230\u70B9" : "\u5F85\u5DE1\u68C0");
-    if (item.kind === "work") details.push(item.status, item.method, item.robot, item.route);
-    if (item.kind === "alert") {
+    const details = [];
+    if (item.kind === "point") {
+      const content = (item.objects || []).map((o) => `${o.name}\uFF08${o.method}\uFF09`).join("\u3001");
+      const timeText = item.plannedTime ? `${item.plannedLabel || "\u8BA1\u5212\u68C0\u67E5"} ${item.plannedTime}` : null;
+      const resultText = item.status === "danger" ? "\u5B58\u5728\u4E25\u91CD\u544A\u8B66" : item.status === "warn" ? "\u5B58\u5728\u8B66\u544A" : item.reached ? "\u5DF2\u5230\u70B9" : "\u5F85\u5DE1\u68C0";
+      details.push(item.name, content || "\u5E38\u89C4\u5DE1\u68C0", timeText, resultText);
+    } else if (item.kind === "work") {
+      details.push(item.name, item.workLevel || item.workType, item.status, item.method, item.robot);
+    } else if (item.kind === "alert") {
       pin.dataset.level = item.level;
-      details.push(item.level === "danger" ? "\u4E25\u91CD" : item.level === "warn" ? "\u8B66\u544A" : "", item.defect, item.state);
+      const evType = item.eventType === "warning" ? "\u9884\u8B66" : "\u544A\u8B66";
+      const lvl = item.level === "danger" ? "\u4E25\u91CD" : item.level === "warn" ? "\u8B66\u544A" : "\u63D0\u793A";
+      details.push(`${evType} \xB7 ${lvl}`, item.defect, item.loc || item.device, item.state);
+    } else {
+      details.push(layerNames[item.kind], item.id, item.name, item.label);
     }
     pin.title = details.filter(Boolean).join(" \xB7 ");
     pin.setAttribute("aria-label", pin.title);
@@ -15994,7 +17117,7 @@ void main() {
       board.append(row);
     }
   }
-  function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
+  function createSiteMap({ onSelect, onMove, onEmpty, onOrbit, robotRoute }) {
     const root = byId("map");
     const canvas = byId("site-scene");
     const surroundings = byId("site-surroundings");
@@ -16140,6 +17263,8 @@ void main() {
             paths.prepend(group);
           } else paths.append(group);
           for (const [part, coords] of [["past", item.path], ["next", item.futurePath]]) {
+            if (part === "past" && layers.routePast === false) continue;
+            if (part === "next" && layers.routeNext === false) continue;
             const line = coords?.map(project);
             if (!line || line.length < 2 || line.includes(null)) continue;
             for (let i = 1; i < line.length; i++) segments.push([line[i - 1], line[i]]);
@@ -16324,9 +17449,15 @@ void main() {
     root.addEventListener("pointercancel", () => {
       drag = null;
     }, { signal });
+    let pendingRobotClick;
     function select(event) {
       const target = event.target.closest("[data-feature]");
-      if (target) onSelect(target.dataset.feature);
+      clearTimeout(pendingRobotClick);
+      const id2 = target?.dataset.feature;
+      const route = id2 && robotRoute?.(id2);
+      if (route && event.detail === 1) pendingRobotClick = setTimeout(() => onSelect(id2), 280);
+      else if (route && event.detail === 2) onSelect(route);
+      else if (target) onSelect(id2);
       else if (root.contains(event.target)) onEmpty();
     }
     root.addEventListener("click", (event) => {
@@ -16362,6 +17493,12 @@ void main() {
       focus,
       focusRoute,
       getFrame: () => frame,
+      captureView: () => ({ zoom, center: [...center], orbit: { ...orbit } }),
+      restoreView(view) {
+        orbit = { ...view.orbit };
+        setView(view.zoom, view.center);
+        onOrbit?.();
+      },
       reset: () => {
         resetOrbit();
         setView(1, siteCoord(0.5, 0.5));
@@ -16401,11 +17538,15 @@ void main() {
     points: true,
     docks: true,
     route: true,
+    routePast: true,
+    routeNext: true,
+    routeRail: true,
     work: true,
     zones: true,
     workStatus: "all",
     alerts: true,
     aps: false,
+    alertLevels: { danger: true, warn: true, info: true },
     pointAreas: { A: true, B: true, C: true, E: true }
   });
   var robotFilter = "all";
@@ -16437,6 +17578,8 @@ void main() {
     autoRotate: false,
     panels: { operations: true, resources: true },
     trayOpen: false,
+    trayFilter: "all",
+    preModeLayers: null,
     alertCarouselPage: 0,
     alertCarouselPauseUntil: 0,
     alertCarouselPaused: false,
@@ -16572,7 +17715,7 @@ void main() {
       const selectedPoint = taskPoints.find((point) => point.id === state.currentInspectionPointId) || taskPoints.at(-1);
       const metrics = selectedPoint?.monitorPoints?.[0]?.metrics;
       const formatKm = (n) => Number.isFinite(n) ? `${n.toLocaleString("en-US")} km` : "\u2014";
-      const fields = [
+      const fields2 = [
         ["\u5F53\u524D\u4EFB\u52A1", t.taskName || "\u65E0\u6267\u884C\u4EFB\u52A1"],
         ["\u5F53\u524D\u76EE\u6807", activeNode?.name || "\u2014"],
         ["\u8FDE\u63A5\u72B6\u6001", r.online === true ? "\u5728\u7EBF" : r.online === false ? "\u79BB\u7EBF" : "\u672A\u4E0A\u62A5"],
@@ -16590,7 +17733,7 @@ void main() {
             <div class="popup-body">
                 ${!r.taskId && r.task ? `<p class="robot-note">${r.task}</p>` : ""}
                 <div class="popup-stats">
-                  ${fields.map(([name, value]) => `<div class="popup-stat"><span class="popup-stat-label">${name}</span><span class="popup-stat-value">${value}</span></div>`).join("")}
+                  ${fields2.map(([name, value]) => `<div class="popup-stat"><span class="popup-stat-label">${name}</span><span class="popup-stat-value">${value}</span></div>`).join("")}
                 </div>
                 <div class="popup-metrics-section">
                     <div class="popup-metrics-title">${metrics ? selectedPoint.name + " \xB7 \u91C7\u96C6\u8BB0\u5F55" : "\u6682\u65E0\u5173\u8054\u68C0\u6D4B\u8BB0\u5F55"}</div>
@@ -16814,15 +17957,15 @@ void main() {
                     <span class="point-photo-cell-label">${labelsPrefix}${idx + 1}</span>
                   </button>
                 `).join("");
-          targetEl.querySelectorAll(".point-photo-cell").forEach((cell) => {
-            cell.onclick = (ev2) => {
+          targetEl.querySelectorAll(".point-photo-cell").forEach((cell2) => {
+            cell2.onclick = (ev2) => {
               ev2.stopPropagation();
-              const img = cell.dataset.img;
+              const img = cell2.dataset.img;
               openEvidenceModal({
                 image: img,
                 title: `${point.name} | ${taskData?.bot || "--"} | ${inspectTimeText}`,
                 device: point.name,
-                meta: `${cell.dataset.label} | ${point.status === "pending" ? "\u5F85\u5DE1\u68C0" : "\u5DF2\u91C7\u96C6"}`,
+                meta: `${cell2.dataset.label} | ${point.status === "pending" ? "\u5F85\u5DE1\u68C0" : "\u5DF2\u91C7\u96C6"}`,
                 thumbs: images.map((t, tIdx) => ({ img: t, label: `${labelsPrefix}${tIdx + 1}` }))
               });
             };
@@ -17053,19 +18196,260 @@ void main() {
     snapshot: { date: "2026-06-24", time: "10:40" },
     // An item belongs to one scheduled run. Retries append attempts to that item.
     inspectionChecks: [
-      { id: "C-01", scheduleId: "P-01", name: "\u5145\u7535\u7AD9\u5916\u89C2", target: "D-01", due: "07:15", attempts: [{ time: "07:14", outcome: "valid", evidence: "EV-01" }] },
-      { id: "C-02", scheduleId: "P-01", name: "\u5145\u7535\u7AD9\u7535\u538B", target: "D-01", due: "07:30", attempts: [{ time: "07:28", outcome: "valid", evidence: "EV-02" }] },
-      { id: "C-03", pointId: "IP-074", scheduleId: "P-05", name: "\u7BA1\u5ECA\u5165\u53E3\u5916\u89C2", target: "T-03", due: "08:35", attempts: [{ time: "08:30", outcome: "valid", evidence: "EV-03" }] },
-      { id: "C-04", pointId: "IP-075", scheduleId: "P-05", name: "\u7BA1\u5ECA\u6CD5\u5170\u6C14\u4F53\u68C0\u6D4B", target: "A-05", due: "08:40", attempts: [{ time: "08:32", outcome: "valid", evidence: "EV-04" }] },
-      { id: "C-05", pointId: "IP-076", scheduleId: "P-05", name: "\u4E2D\u6BB5\u7ACB\u67F1\u5916\u89C2", target: "T-03", due: "08:50", attempts: [{ time: "08:48", outcome: "valid", evidence: "EV-05" }] },
-      { id: "C-06", scheduleId: "P-03", name: "\u4E3B\u95E8\u4EBA\u5458\u9632\u62A4", pointId: "IP-B1", target: "A-06", due: "09:05", attempts: [{ time: "09:03", outcome: "valid", evidence: "EV-06" }] },
-      { id: "C-07", scheduleId: "P-03", name: "\u4E3B\u95E8\u901A\u9053\u5360\u7528", target: "IP-B1", due: "09:10", attempts: [] },
-      { id: "C-08", scheduleId: "P-03", name: "\u6362\u70ED\u9600\u6CD5\u5170\u6D4B\u6E29", pointId: "IP-B3", target: "A-02", due: "09:20", attempts: [{ time: "09:15", outcome: "valid", evidence: "EV-08" }] },
-      { id: "C-09", pointId: "IP-001", scheduleId: "P-02", name: "\u52A8\u529B\u7AD9\u95E8\u7981", target: "T-01", due: "09:55", attempts: [{ time: "09:50", outcome: "valid", evidence: "EV-09" }] },
-      { id: "C-10", pointId: "IP-004", scheduleId: "P-02", name: "\u914D\u7535\u67DC\u63A5\u5934\u6D4B\u6E29", target: "A-04", due: "10:20", attempts: [{ time: "10:15", outcome: "valid", evidence: "EV-10" }] },
-      { id: "C-11", pointId: "IP-078", scheduleId: "P-05", name: "\u51B7\u5A92\u7BA1\u7EBF\u538B\u529B\u8868", target: "A-03", due: "10:30", attempts: [{ time: "10:25", outcome: "blocked", reason: "\u955C\u5934\u5931\u7126\uFF0C\u65E0\u6CD5\u8BFB\u6570" }] },
-      { id: "C-12", scheduleId: "P-02", name: "\u51B7\u51DD\u673A\u7EC4\u8F74\u627F\u542C\u8BCA", pointId: "IP-E3", target: "A-01", due: "10:35", attempts: [{ time: "10:32", outcome: "valid", evidence: "EV-12" }] },
-      { id: "C-13", scheduleId: "P-02", name: "\u51B7\u51DD\u5854\u5916\u89C2", target: "IP-E5", due: "10:55", attempts: [] }
+      {
+        id: "C-01",
+        scheduleId: "P-01",
+        name: "\u5145\u7535\u7AD9\u5916\u89C2",
+        method: "\u5916\u89C2\u8BC6\u522B",
+        target: "D-01",
+        due: "07:15",
+        measured: "\u5B8C\u597D\u65E0\u635F",
+        standard: "\u5916\u89C2\u65E0\u7834\u635F\u3001\u65E0\u5F02\u7269\u906E\u6321",
+        conclusion: "\u6B63\u5E38",
+        attempts: [{ time: "07:14", outcome: "valid", evidence: "EV-01" }],
+        history: [
+          { date: "06-21", time: "07:15", value: "\u6B63\u5E38", status: "normal" },
+          { date: "06-22", time: "07:14", value: "\u6B63\u5E38", status: "normal" },
+          { date: "06-23", time: "07:16", value: "\u6B63\u5E38", status: "normal" },
+          { date: "06-24", time: "07:14", value: "\u6B63\u5E38", status: "normal" }
+        ]
+      },
+      {
+        id: "C-02",
+        scheduleId: "P-01",
+        name: "\u5145\u7535\u7AD9\u7535\u538B",
+        method: "\u4EEA\u8868\u8BFB\u6570",
+        target: "D-01",
+        due: "07:30",
+        measured: 398,
+        unit: "V",
+        threshold: [380, 415],
+        standard: "380\u2013415 V \u6B63\u5E38\u533A\u95F4",
+        conclusion: "\u6B63\u5E38",
+        attempts: [{ time: "07:28", outcome: "valid", evidence: "EV-02" }],
+        history: [
+          { date: "06-21", time: "07:29", value: 399, status: "normal" },
+          { date: "06-22", time: "07:28", value: 397, status: "normal" },
+          { date: "06-23", time: "07:30", value: 400, status: "normal" },
+          { date: "06-24", time: "07:28", value: 398, status: "normal" }
+        ]
+      },
+      {
+        id: "C-03",
+        objectId: "OBJ-074-1",
+        pointId: "IP-074",
+        scheduleId: "P-05",
+        name: "\u7BA1\u5ECA\u5165\u53E3\u5916\u89C2",
+        method: "\u5916\u89C2\u8BC6\u522B",
+        target: "T-03",
+        due: "08:35",
+        measured: "\u7ED3\u6784\u6B63\u5E38",
+        standard: "\u652F\u67B6\u65E0\u9508\u8680\u677E\u52A8\u3001\u65E0\u6EF4\u6F0F",
+        conclusion: "\u6B63\u5E38",
+        attempts: [{ time: "08:30", outcome: "valid", evidence: "EV-03" }],
+        history: [
+          { date: "06-22", time: "08:31", value: "\u6B63\u5E38", status: "normal" },
+          { date: "06-23", time: "08:30", value: "\u6B63\u5E38", status: "normal" },
+          { date: "06-24", time: "08:30", value: "\u6B63\u5E38", status: "normal" }
+        ]
+      },
+      {
+        id: "C-04",
+        objectId: "OBJ-075-1",
+        pointId: "IP-075",
+        scheduleId: "P-05",
+        name: "\u7BA1\u5ECA\u6CD5\u5170\u6C14\u4F53\u68C0\u6D4B",
+        method: "\u6C14\u4F53\u68C0\u6D4B",
+        target: "A-05",
+        due: "08:40",
+        measured: 18,
+        unit: "% LEL",
+        threshold: 10,
+        standard: "\u2264 10% LEL\uFF08\u8D85\u8FC7\u89E6\u53D1\u9884\u8B66/\u544A\u8B66\uFF09",
+        conclusion: "\u5F02\u5E38\u8D85\u9650",
+        attempts: [{ time: "08:32", outcome: "valid", evidence: "EV-04" }],
+        history: [
+          { date: "06-21", time: "08:30", value: 0, status: "normal" },
+          { date: "06-22", time: "08:33", value: 0, status: "normal" },
+          { date: "06-23", time: "08:20", value: 0, status: "normal" },
+          { date: "06-24", time: "08:32", value: 18, status: "danger" }
+        ]
+      },
+      {
+        id: "C-05",
+        objectId: "OBJ-076-1",
+        pointId: "IP-076",
+        scheduleId: "P-05",
+        name: "\u4E2D\u6BB5\u7ACB\u67F1\u5916\u89C2",
+        method: "\u5916\u89C2\u8BC6\u522B",
+        target: "T-03",
+        due: "08:50",
+        measured: "\u65E0\u5F02\u5E38",
+        standard: "\u9632\u8150\u5C42\u5B8C\u6574\u3001\u65E0\u78B0\u649E\u53D8\u5F62",
+        conclusion: "\u6B63\u5E38",
+        attempts: [{ time: "08:48", outcome: "valid", evidence: "EV-05" }],
+        history: [
+          { date: "06-23", time: "08:49", value: "\u6B63\u5E38", status: "normal" },
+          { date: "06-24", time: "08:48", value: "\u6B63\u5E38", status: "normal" }
+        ]
+      },
+      {
+        id: "C-06",
+        objectId: "OBJ-039-1",
+        scheduleId: "P-03",
+        name: "\u4E3B\u95E8\u4EBA\u5458\u9632\u62A4",
+        method: "\u5B89\u5168\u5E3D\u8BC6\u522B",
+        pointId: "IP-B1",
+        target: "A-06",
+        due: "09:05",
+        measured: "\u672A\u68C0\u6D4B\u5230\u5B89\u5168\u5E3D",
+        standard: "\u8FDB\u5165\u751F\u4EA7\u533A\u987B\u5168\u7A0B\u4F69\u6234\u5B89\u5168\u5E3D",
+        conclusion: "\u8BC6\u522B\u5F02\u5E38",
+        attempts: [{ time: "09:03", outcome: "valid", evidence: "EV-06" }],
+        history: [
+          { date: "06-22", time: "09:02", value: "\u4F69\u6234\u6B63\u5E38", status: "normal" },
+          { date: "06-23", time: "08:00", value: "\u4F69\u6234\u6B63\u5E38", status: "normal" },
+          { date: "06-24", time: "09:03", value: "\u672A\u8BC6\u522B\u5B89\u5168\u5E3D", status: "warn" }
+        ]
+      },
+      {
+        id: "C-07",
+        objectId: "OBJ-039-2",
+        scheduleId: "P-03",
+        name: "\u4E3B\u95E8\u901A\u9053\u5360\u7528",
+        method: "\u5360\u7528\u8BC6\u522B",
+        pointId: "IP-B1",
+        target: "IP-B1",
+        due: "09:10",
+        measured: null,
+        standard: "\u6D88\u9632\u4E0E\u7269\u6D41\u901A\u9053\u65E0\u8FDD\u505C\u5360\u9053",
+        conclusion: "\u6F0F\u68C0\uFF08\u65E0\u6267\u884C\u8BB0\u5F55\uFF09",
+        attempts: [],
+        history: [
+          { date: "06-22", time: "09:12", value: "\u901A\u9053\u7545\u901A", status: "normal" },
+          { date: "06-23", time: "09:08", value: "\u901A\u9053\u7545\u901A", status: "normal" }
+        ]
+      },
+      {
+        id: "C-08",
+        objectId: "OBJ-057-1",
+        scheduleId: "P-03",
+        name: "\u6362\u70ED\u9600\u6CD5\u5170\u6D4B\u6E29",
+        method: "\u7EA2\u5916\u6D4B\u6E29",
+        pointId: "IP-B3",
+        target: "A-02",
+        due: "09:20",
+        measured: 85,
+        unit: "\u2103",
+        threshold: 80,
+        standard: "\u2264 80 \u2103\uFF08\u89C4\u7A0B\u70ED\u6591\u9608\u503C\uFF09",
+        conclusion: "\u5F02\u5E38\u8D85\u9650",
+        attempts: [{ time: "09:15", outcome: "valid", evidence: "EV-08" }],
+        history: [
+          { date: "06-19", time: "09:18", value: 74, status: "normal" },
+          { date: "06-21", time: "09:16", value: 76, status: "normal" },
+          { date: "06-22", time: "09:14", value: 78, status: "normal" },
+          { date: "06-24", time: "09:15", value: 85, status: "warn" }
+        ]
+      },
+      {
+        id: "C-09",
+        objectId: "OBJ-001-1",
+        pointId: "IP-001",
+        scheduleId: "P-02",
+        name: "\u52A8\u529B\u7AD9\u95E8\u7981",
+        method: "\u72B6\u6001\u8BC6\u522B",
+        target: "T-01",
+        due: "09:55",
+        measured: "\u95ED\u5408\u9501\u5B9A",
+        standard: "\u95E8\u7981\u95ED\u5408\u3001\u6307\u793A\u706F\u7EFF\u706F\u5E38\u4EAE",
+        conclusion: "\u6B63\u5E38",
+        attempts: [{ time: "09:50", outcome: "valid", evidence: "EV-09" }],
+        history: [
+          { date: "06-23", time: "09:51", value: "\u95ED\u5408\u9501\u5B9A", status: "normal" },
+          { date: "06-24", time: "09:50", value: "\u95ED\u5408\u9501\u5B9A", status: "normal" }
+        ]
+      },
+      {
+        id: "C-10",
+        objectId: "OBJ-004-1",
+        pointId: "IP-004",
+        scheduleId: "P-02",
+        name: "\u914D\u7535\u67DC\u63A5\u5934\u6D4B\u6E29",
+        method: "\u7EA2\u5916\u6D4B\u6E29",
+        target: "A-04",
+        due: "10:20",
+        measured: 76,
+        unit: "\u2103",
+        threshold: 70,
+        standard: "\u2264 70 \u2103\uFF08\u4F4E\u538B\u5F00\u5173\u67DC\u63A5\u5934\u4E0A\u9650\uFF09",
+        conclusion: "\u5F02\u5E38\u8D85\u9650",
+        attempts: [{ time: "10:15", outcome: "valid", evidence: "EV-10" }],
+        history: [
+          { date: "06-21", time: "10:12", value: 64, status: "normal" },
+          { date: "06-22", time: "10:14", value: 66, status: "normal" },
+          { date: "06-23", time: "09:10", value: 68, status: "normal" },
+          { date: "06-24", time: "10:15", value: 76, status: "warn" }
+        ]
+      },
+      {
+        id: "C-11",
+        objectId: "OBJ-078-1",
+        pointId: "IP-078",
+        scheduleId: "P-05",
+        name: "\u51B7\u5A92\u7BA1\u7EBF\u538B\u529B\u8868",
+        method: "\u8868\u8BA1\u8BFB\u6570",
+        target: "A-03",
+        due: "10:30",
+        measured: null,
+        unit: "MPa",
+        threshold: [0.8, 1.6],
+        standard: "0.8\u20131.6 MPa \u6B63\u5E38\u533A\u95F4",
+        conclusion: "\u4E0D\u53EF\u68C0\uFF08\u955C\u5934\u5931\u7126\uFF09",
+        attempts: [{ time: "10:25", outcome: "blocked", reason: "\u955C\u5934\u5931\u7126\uFF0C\u65E0\u6CD5\u8BFB\u6570" }],
+        history: [
+          { date: "06-21", time: "10:26", value: 1.22, status: "normal" },
+          { date: "06-22", time: "10:24", value: 1.24, status: "normal" }
+        ]
+      },
+      {
+        id: "C-12",
+        objectId: "OBJ-008-1",
+        scheduleId: "P-02",
+        name: "\u51B7\u51DD\u673A\u7EC4\u8F74\u627F\u542C\u8BCA",
+        method: "\u58F0\u7EB9\u542C\u8BCA",
+        pointId: "IP-E3",
+        target: "A-01",
+        due: "10:35",
+        measured: 800,
+        unit: "Hz \u5CF0\u503C",
+        threshold: null,
+        standard: "\u58F0\u7EB9\u57FA\u7EBF\u5224\u636E\u5F85\u8865\u5145",
+        conclusion: "\u5F02\u5E38\u5F02\u54CD\uFF08\u5F85\u8865\u57FA\u7EBF\uFF09",
+        attempts: [{ time: "10:32", outcome: "valid", evidence: "EV-12" }],
+        history: [
+          { date: "06-21", time: "15:02", value: "\u672A\u89C1\u5F02\u54CD", status: "normal" },
+          { date: "06-22", time: "15:00", value: "\u672A\u89C1\u5F02\u54CD", status: "normal" },
+          { date: "06-23", time: "15:00", value: "\u672A\u89C1\u5F02\u54CD", status: "normal" },
+          { date: "06-24", time: "10:32", value: "800 Hz \u5CF0\u503C", status: "danger" }
+        ]
+      },
+      {
+        id: "C-13",
+        objectId: "OBJ-038-1",
+        scheduleId: "P-02",
+        name: "\u51B7\u51DD\u5854\u5916\u89C2",
+        method: "\u5916\u89C2\u8BC6\u522B",
+        target: "IP-E5",
+        due: "10:55",
+        measured: null,
+        standard: "\u5854\u4F53\u65E0\u6E17\u6F0F\u3001\u98CE\u673A\u53F6\u7247\u65E0\u5F02\u7269",
+        conclusion: "\u5F85\u5DE1\u68C0",
+        attempts: [],
+        history: [
+          { date: "06-23", time: "10:54", value: "\u6B63\u5E38", status: "normal" }
+        ]
+      }
     ],
     // Each entry describes the route, the subdivisions between successive bends,
     // and the objects specific to known stops. The hanging rail retains its height.
@@ -17203,6 +18587,9 @@ void main() {
         ticketNo: "WT-2026-0624-001",
         name: "\u9600\u95E8\u68C0\u4FEE",
         areaName: "B \u533A\u7BA1\u5ECA",
+        workType: "\u52A8\u706B\u4F5C\u4E1A",
+        workLevel: "\u4E00\u7EA7\u52A8\u706B",
+        keyAttrs: [["\u4F5C\u4E1A\u7C7B\u578B", "\u52A8\u706B\u4F5C\u4E1A"], ["\u52A8\u706B\u7EA7\u522B", "\u4E00\u7EA7\u52A8\u706B"], ["\u9694\u79BB\u63AA\u65BD", "\u76F2\u677F\u9694\u79BB\u5DF2\u786E\u8BA4"], ["\u6C14\u4F53\u5206\u6790", "08:50 \u5408\u683C"]],
         method: "daily",
         linkedTaskId: "T-02",
         executions: [{ id: "G-01", startedAt: "09:00", verification: "\u53CC\u4EBA\u5DF2\u6838\u9A8C", evidence: "09:15 \u5DF2\u7559\u5B58" }],
@@ -17218,6 +18605,9 @@ void main() {
         ticketNo: "WT-2026-0624-002",
         name: "\u9AD8\u5904\u4F5C\u4E1A",
         areaName: "E \u533A\u51B7\u51DD\u5854",
+        workType: "\u9AD8\u5904\u4F5C\u4E1A",
+        workLevel: "\u4E8C\u7EA7\u9AD8\u5904\uFF085\u201315 m\uFF09",
+        keyAttrs: [["\u4F5C\u4E1A\u7C7B\u578B", "\u9AD8\u5904\u4F5C\u4E1A"], ["\u4F5C\u4E1A\u7EA7\u522B", "\u4E8C\u7EA7\u9AD8\u5904\uFF085\u201315 m\uFF09"], ["\u9632\u5760\u63AA\u65BD", "\u53CC\u94A9\u5B89\u5168\u5E26\uFF0B\u751F\u547D\u7EF3"]],
         method: "assigned",
         executions: [],
         pointId: "IP-E5",
@@ -17232,6 +18622,9 @@ void main() {
         ticketNo: "WT-2026-0624-003",
         name: "\u540A\u88C5\u4F5C\u4E1A",
         areaName: "B \u533A\u4E3B\u95E8",
+        workType: "\u540A\u88C5\u4F5C\u4E1A",
+        workLevel: "\u4E09\u7EA7\u540A\u88C5\uFF08< 40 t\uFF09",
+        keyAttrs: [["\u4F5C\u4E1A\u7C7B\u578B", "\u540A\u88C5\u4F5C\u4E1A"], ["\u540A\u88C5\u7EA7\u522B", "\u4E09\u7EA7\u540A\u88C5\uFF08< 40 t\uFF09"], ["\u8B66\u6212\u8303\u56F4", "\u534A\u5F84 12 m \u56F4\u6321"]],
         method: "assigned",
         executions: [{ id: "G-02", startedAt: "08:00", endedAt: "08:40", verification: "\u53CC\u4EBA\u5DF2\u6838\u9A8C", evidence: "08:40 \u5DF2\u5F52\u6863" }],
         pointId: "IP-B1",
@@ -17256,8 +18649,8 @@ void main() {
       { id: "P-06", type: "\u6302\u8F68", state: "pending", name: "\u6DB2\u6C28\u7F50\u533A\u6302\u8F68\u5DE1\u68C0", robotId: null, window: "15:30\u201317:00" }
     ],
     robots: [
-      { id: "R-07", online: true, dispatchable: false, dayKm: 37, status: "safe", label: "\u6267\u884C\u4E2D", task: "E \u533A|\u52A8\u529B\u7AD9\u623F\u7279\u5DE1", battery: 82, coords: northPatrol.robotCoords, taskId: "T-01", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u9632\u7206\u5DE1\u68C0\u673A\u5668\u4EBA" },
-      { id: "R-12", online: true, dispatchable: false, dayKm: 31, status: "safe", label: "\u6267\u884C\u4E2D", task: "B \u533A|\u4F8B\u884C\u5B89\u9632", battery: 65, coords: southPatrol.robotCoords, taskId: "T-02", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u5B89\u9632\u5DE1\u68C0\u673A\u5668\u4EBA" }
+      { id: "R-07", online: true, dispatchable: false, dayKm: 37, totalKm: ROBOT_MILEAGE_KM["R-07"], status: "safe", label: "\u6267\u884C\u4E2D", task: "E \u533A|\u52A8\u529B\u7AD9\u623F\u7279\u5DE1", battery: 82, coords: northPatrol.robotCoords, taskId: "T-01", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u9632\u7206\u5DE1\u68C0\u673A\u5668\u4EBA" },
+      { id: "R-12", online: true, dispatchable: false, dayKm: 31, totalKm: ROBOT_MILEAGE_KM["R-12"], status: "safe", label: "\u6267\u884C\u4E2D", task: "B \u533A|\u4F8B\u884C\u5B89\u9632", battery: 65, coords: southPatrol.robotCoords, taskId: "T-02", robotType: "\u56DB\u8F6E", model: "\u8F6E\u5F0F\u5B89\u9632\u5DE1\u68C0\u673A\u5668\u4EBA" }
     ],
     tasks: {
       "T-01": {
@@ -17354,115 +18747,300 @@ void main() {
     alerts: [
       {
         id: "A-01",
+        eventType: "alarm",
         time: "10:32",
         level: "danger",
         state: "\u672A\u786E\u8BA4",
+        source: "\u5B9A\u70B9\u5DE1\u68C0",
         category: "device",
         taskId: "T-01",
         device: "2 \u53F7\u51B7\u51DD\u673A\u7EC4",
         loc: "E \u533A 3 \u53F7\u70B9",
         defect: "\u51B7\u51DD\u673A\u7EC4\u8F74\u627F\u5F02\u54CD",
         pointId: "IP-E3",
-        owner: "\u8BBE\u5907\u503C\u73ED\u7EC4",
         next: "\u73B0\u573A\u6838\u5B9E\u8F74\u627F\u5F02\u54CD",
         eviResult: "\u58F0\u8C31\u51FA\u73B0 800 Hz \u5CF0\u503C",
         lastTime: "\u6628\u65E5 15:00",
         lastResult: "\u672A\u89C1\u5F02\u54CD",
-        bgImg: "safety-dashboard/assets/inspection-plant.png"
+        bgImg: "safety-dashboard/assets/inspection-plant.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "R-07 \u5B9A\u70B9\u4E91\u53F0\u53EF\u89C1\u5149 \xB7 CAM-01",
+          capturedAt: "2026-06-24 10:32:00",
+          coverage: "10:31:48 \u2013 10:32:18",
+          duration: 30,
+          eventOffset: 12,
+          hasAudio: false,
+          channels: [{ id: "optical", label: "\u53EF\u89C1\u5149\u5F55\u50CF", src: "safety-dashboard/assets/inspection-plant.png" }],
+          overlay: { type: "acoustic", label: "2# \u51B7\u51DD\u673A\u7EC4\u8F74\u627F \xB7 800 Hz \u5CF0\u503C", box: [0.36, 0.34, 0.28, 0.26] }
+        },
+        criteria: {
+          kind: "spectrum",
+          conclusion: "\u5B9A\u70B9\u5DE1\u68C0\u5728 2 \u53F7\u51B7\u51DD\u673A\u7EC4\u8F74\u627F\u6BB5\u91C7\u96C6\u5230 800 Hz \u5F02\u5E38\u5CF0\u503C\u4FE1\u53F7\uFF0C\u8F83\u6628\u65E5\u57FA\u7EBF\u663E\u8457\u62AC\u5347\uFF0C\u4F46\u5C1A\u7F3A\u673A\u7EC4\u6B63\u5F0F\u58F0\u7EB9\u5F02\u5E38\u5224\u5B9A\u6807\u51C6\u3002",
+          measuredText: "800 Hz \u5CF0\u503C\uFF08+14.2 dB \u76F8\u5BF9\u62AC\u5347\uFF09",
+          standardText: "\u5224\u5B9A\u4F9D\u636E\u5F85\u8865\u5145\uFF08\u4EC5\u786E\u8BA4 800 Hz \u5CF0\u503C\uFF0C\u7F3A\u5C11\u51FA\u5382/\u89C4\u7A0B\u58F0\u7EB9\u9608\u503C\uFF09",
+          criteriaMissing: true,
+          ruleSource: "\u5B9A\u70B9\u58F0\u7EB9\u91C7\u96C6\u6A21\u5757 \xB7 \u6A21\u578B\u57FA\u7EBF\u5F85\u63A5\u5165",
+          spectrum: [
+            { freq: "200Hz", base: 24, cur: 26 },
+            { freq: "400Hz", base: 28, cur: 31 },
+            { freq: "600Hz", base: 30, cur: 38 },
+            { freq: "800Hz", base: 32, cur: 78, peak: true },
+            { freq: "1.0kHz", base: 27, cur: 42 },
+            { freq: "1.2kHz", base: 22, cur: 29 }
+          ]
+        },
+        timeline: [
+          { time: "10:31:48", label: "\u673A\u5668\u4EBA\u62B5\u8FBE E \u533A 3 \u53F7\u70B9\u5B9A\u70B9\u505C\u9760\uFF0C\u4E91\u53F0\u9501\u5B9A\u8F74\u627F\u4F4D\u7F6E", status: "info" },
+          { time: "10:32:00", label: "\u68C0\u6D4B\u5230 800 Hz \u5CF0\u503C\u5E76\u89E6\u53D1\u4E25\u91CD\u544A\u8B66", status: "danger" },
+          { time: "10:32:18", label: "\u5B9A\u70B9\u4E8B\u4EF6\u5F55\u50CF\u4E0E\u58F0\u8C31\u6570\u636E\u5F52\u6863\u5B8C\u6210", status: "info" },
+          { time: "10:32:25", label: "\u63A8\u9001\u6307\u6325\u4E2D\u5FC3\uFF0C\u5F53\u524D\u72B6\u6001\uFF1A\u672A\u786E\u8BA4", status: "warn" }
+        ]
       },
       {
         id: "A-02",
+        eventType: "alarm",
         time: "09:15",
         level: "warn",
         state: "\u5DF2\u53D1\u5355\u5904\u7F6E",
+        source: "\u5B9A\u70B9\u5DE1\u68C0",
         category: "infrared",
         taskId: "T-02",
         device: "B \u533A\u6362\u70ED\u9600",
         loc: "\u4E3B\u7BA1\u5ECA\u524D\u7AEF",
         defect: "\u6CD5\u5170\u9762\u6E29\u5EA6\u5347\u81F3 85 \u2103",
         pointId: "IP-B3",
-        owner: "\u68C0\u4FEE\u73ED",
         next: "\u590D\u6D4B\u5E76\u56DE\u4F20\u7ED3\u679C",
         eviResult: "\u6CD5\u5170\u9762\u6E29\u5EA6\u6BD4\u4E0A\u6B21\u5347\u9AD8 7 \u2103",
         lastTime: "\u672C\u5468\u4E00",
         lastResult: "78 \u2103",
         bgImg: "safety-dashboard/assets/inspection-pipe.png",
-        thermalImg: "safety-dashboard/assets/inspection-thermal.png"
+        thermalImg: "safety-dashboard/assets/inspection-thermal.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "R-12 \u53CC\u5149\u4E91\u53F0 \xB7 CAM-02",
+          capturedAt: "2026-06-24 09:15:00",
+          coverage: "09:14:45 \u2013 09:15:15",
+          duration: 30,
+          eventOffset: 15,
+          hasAudio: false,
+          channels: [
+            { id: "thermal", label: "\u70ED\u6210\u50CF\u5F55\u50CF", src: "safety-dashboard/assets/inspection-thermal.png" },
+            { id: "optical", label: "\u53EF\u89C1\u5149\u5F55\u50CF", src: "safety-dashboard/assets/inspection-pipe.png" }
+          ],
+          overlay: { type: "thermal", label: "\u6CD5\u5170\u70ED\u6591 85.0 \u2103\uFF08\u9608\u503C 80 \u2103\uFF09", box: [0.42, 0.3, 0.24, 0.24] }
+        },
+        criteria: {
+          kind: "numeric",
+          conclusion: "B \u533A\u6362\u70ED\u9600\u6CD5\u5170\u9762\u5B9E\u6D4B\u6700\u9AD8\u6E29\u5EA6 85 \u2103\uFF0C\u8D85\u51FA\u89C4\u7A0B\u4E0A\u9650 80 \u2103\uFF08\u8D85\u9650 +5 \u2103\uFF09\uFF0C\u8F83\u4E0A\u6B21\u5347\u9AD8 7 \u2103\u3002",
+          measured: 85,
+          threshold: 80,
+          baseline: 78,
+          min: 40,
+          max: 100,
+          unit: "\u2103",
+          measuredText: "85 \u2103\uFF08\u4E0A\u6B21 78 \u2103\uFF0C+7 \u2103\uFF09",
+          standardText: "\u2264 80 \u2103\uFF08\u52A8\u9759\u5BC6\u5C01\u6CD5\u5170\u7EA2\u5916\u6D4B\u6E29\u89C4\u7A0B\uFF09",
+          ruleSource: "\u7EA2\u5916\u6D4B\u6E29\u89C4\u5219 IR-FLANGE-80"
+        },
+        timeline: [
+          { time: "09:14:45", label: "R-12 \u62B5\u8FBE B \u533A\u6362\u70ED\u9600\u5E76\u542F\u52A8\u53CC\u5149\u6D4B\u6E29", status: "info" },
+          { time: "09:15:00", label: "\u70ED\u6210\u50CF\u68C0\u51FA\u6CD5\u5170\u6700\u9AD8\u6E29 85 \u2103\uFF0C\u89E6\u53D1\u544A\u8B66", status: "warn" },
+          { time: "09:22:10", label: "\u4E1A\u52A1\u7CFB\u7EDF\u5DF2\u53D1\u5355\u5904\u7F6E\uFF08\u4E8B\u4EF6\u4ECD\u672A\u95ED\u73AF\uFF09", status: "info" }
+        ]
       },
       {
         id: "A-03",
+        eventType: "alarm",
         time: "10:25",
         level: "warn",
         state: "\u5F85\u590D\u6838",
+        source: "\u5B9A\u70B9\u5DE1\u68C0",
         category: "capture",
         taskId: "T-03",
         device: "B \u533A\u51B7\u5A92\u7BA1\u7EBF",
         loc: "\u7BA1\u5ECA\u538B\u529B\u8868",
         defect: "\u538B\u529B\u8868\u8BFB\u6570\u5931\u8D25",
         pointId: "IP-078",
-        owner: "\u5DE1\u68C0\u73ED",
         next: "\u91CD\u65B0\u5BF9\u7126\u5E76\u8865\u68C0",
         eviResult: "\u955C\u5934\u5931\u7126\uFF0C\u65E0\u6CD5\u8BFB\u6570\uFF0C\u538B\u529B\u53D8\u5316\u672A\u77E5",
         lastTime: "\u4E24\u5929\u524D",
-        lastResult: "\u53EF\u8BFB"
+        lastResult: "\u53EF\u8BFB",
+        video: {
+          status: "missing",
+          reason: "\u91C7\u96C6\u8FC7\u7A0B\u955C\u5934\u5931\u7126\uFF0C\u672A\u751F\u6210\u53EF\u7528\u4E8E\u8BFB\u6570\u6838\u9A8C\u7684\u6709\u6548\u4E8B\u4EF6\u5F55\u50CF",
+          camera: "\u6302\u8F68\u4E91\u53F0 \xB7 RAIL-CAM-01",
+          capturedAt: "2026-06-24 10:25:00",
+          coverage: "\u65E0\u6709\u6548\u7247\u6BB5"
+        },
+        criteria: {
+          kind: "recognition",
+          conclusion: "\u8868\u76D8\u753B\u9762\u6A21\u7CCA\u5931\u7126\uFF0C\u7B97\u6CD5\u65E0\u6CD5\u8BC6\u522B\u6307\u9488\u523B\u5EA6\uFF0C\u5F53\u524D\u538B\u529B\u53D8\u5316\u672A\u77E5\uFF0C\u9700\u91CD\u65B0\u5BF9\u7126\u8865\u68C0\u3002",
+          measuredText: "\u8BFB\u6570\u5931\u8D25\uFF08\u6E05\u6670\u5EA6\u8BC4\u5206 0.18\uFF09",
+          standardText: "\u8868\u76D8\u6E05\u6670\u5EA6 \u2265 0.65 \u65B9\u53EF\u81EA\u52A8\u8BFB\u6570",
+          ruleSource: "\u8868\u8BA1\u89C6\u89C9\u8BC6\u522B\u8D28\u91CF\u95E8\u63A7 QA-BLUR-065"
+        },
+        timeline: [
+          { time: "10:24:50", label: "\u6302\u8F68\u673A\u5668\u4EBA\u62B5\u8FBE\u7BA1\u5ECA\u51B7\u5A92\u538B\u529B\u8868\u70B9\u4F4D", status: "info" },
+          { time: "10:25:00", label: "\u8FDE\u7EED 3 \u5E27\u6E05\u6670\u5EA6\u4F4E\u4E8E\u95E8\u63A7\u9608\u503C\uFF0C\u6807\u8BB0\u4E0D\u53EF\u68C0\u5E76\u4E0A\u62A5", status: "warn" }
+        ]
       },
       {
         id: "A-04",
+        eventType: "alarm",
         time: "10:15",
         level: "warn",
         state: "\u5F85\u590D\u6838",
+        source: "\u5B9A\u70B9\u5DE1\u68C0",
         category: "infrared",
         taskId: "T-01",
         device: "E \u533A\u914D\u7535\u67DC",
         loc: "2 \u53F7\u67DC",
         defect: "A \u76F8\u63A5\u5934\u6E29\u5EA6\u5347\u81F3 76 \u2103",
         pointId: "IP-004",
-        owner: "\u7535\u6C14\u73ED",
         next: "\u590D\u6D4B\u63A5\u5934\u6E29\u5EA6",
         eviResult: "\u7EA2\u5916\u6D4B\u6E29\u6BD4\u4E0A\u6B21\u5347\u9AD8 8 \u2103",
         lastTime: "\u6628\u65E5 09:10",
         lastResult: "68 \u2103",
         bgImg: "safety-dashboard/assets/inspection-plant.png",
-        thermalImg: "safety-dashboard/assets/inspection-thermal.png"
+        thermalImg: "safety-dashboard/assets/inspection-thermal.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "R-07 \u53CC\u5149\u4E91\u53F0 \xB7 CAM-01",
+          capturedAt: "2026-06-24 10:15:00",
+          coverage: "10:14:48 \u2013 10:15:18",
+          duration: 30,
+          eventOffset: 12,
+          hasAudio: false,
+          channels: [
+            { id: "thermal", label: "\u70ED\u6210\u50CF\u5F55\u50CF", src: "safety-dashboard/assets/inspection-thermal.png" },
+            { id: "optical", label: "\u53EF\u89C1\u5149\u5F55\u50CF", src: "safety-dashboard/assets/inspection-plant.png" }
+          ],
+          overlay: { type: "thermal", label: "A \u76F8\u63A5\u5934 76.0 \u2103\uFF08\u9608\u503C 70 \u2103\uFF09", box: [0.3, 0.28, 0.26, 0.24] }
+        },
+        criteria: {
+          kind: "numeric",
+          conclusion: "E \u533A 2 \u53F7\u914D\u7535\u67DC A \u76F8\u63A5\u5934\u5B9E\u6D4B 76 \u2103\uFF0C\u8D85\u51FA\u4E0A\u9650 70 \u2103\uFF08\u8D85\u9650 +6 \u2103\uFF09\uFF0C\u8F83\u6628\u65E5\u5347\u9AD8 8 \u2103\u3002",
+          measured: 76,
+          threshold: 70,
+          baseline: 68,
+          min: 30,
+          max: 95,
+          unit: "\u2103",
+          measuredText: "76 \u2103\uFF08\u6628\u65E5 68 \u2103\uFF0C+8 \u2103\uFF09",
+          standardText: "\u2264 70 \u2103\uFF08\u4F4E\u538B\u5F00\u5173\u67DC\u63A5\u5934\u8FD0\u884C\u89C4\u8303\uFF09",
+          ruleSource: "\u7535\u6C14\u63A5\u5934\u7EA2\u5916\u6D4B\u6E29\u89C4\u5219 IR-BUS-70"
+        },
+        timeline: [
+          { time: "10:14:48", label: "R-07 \u62B5\u8FBE E \u533A 2 \u53F7\u914D\u7535\u67DC\u6267\u884C\u6D4B\u6E29", status: "info" },
+          { time: "10:15:00", label: "A \u76F8\u63A5\u5934\u6E29\u5EA6 76 \u2103 \u89E6\u53D1\u544A\u8B66\uFF0C\u5F53\u524D\u5F85\u590D\u6838", status: "warn" }
+        ]
       },
       {
         id: "A-05",
+        eventType: "alarm",
         time: "08:32",
         level: "warn",
         state: "\u672A\u786E\u8BA4",
+        source: "\u6C14\u4F53\u76D1\u6D4B",
         category: "gas",
         taskId: "T-03",
         device: "B \u533A\u7BA1\u5ECA",
         loc: "1 \u53F7\u6CD5\u5170",
         defect: "\u7532\u70F7\u6D53\u5EA6 18% LEL",
         pointId: "IP-075",
-        owner: "\u5B89\u5168\u503C\u73ED\u7EC4",
-        next: "\u6838\u5BF9\u6C14\u4F53\u76D1\u6D4B\u8BB0\u5F55",
-        eviResult: "\u7532\u70F7\u68C0\u6D4B\u8BB0\u5F55\u4E3A 18% LEL",
+        next: "\u6838\u5BF9\u6C14\u4F53\u4F20\u611F\u5668\u66F2\u7EBF\u4E0E\u73B0\u573A\u6CC4\u6F0F\u70B9",
+        eviResult: "\u6FC0\u5149\u7532\u70F7\u4F20\u611F\u5668\u5CF0\u503C 18% LEL",
         lastTime: "\u6628\u65E5 08:20",
         lastResult: "0% LEL",
-        bgImg: "safety-dashboard/assets/inspection-pipe.png"
+        bgImg: "safety-dashboard/assets/inspection-pipe.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "\u6302\u8F68\u4E91\u53F0 \xB7 RAIL-CAM-01",
+          capturedAt: "2026-06-24 08:32:00",
+          coverage: "08:31:45 \u2013 08:32:15",
+          duration: 30,
+          eventOffset: 15,
+          hasAudio: false,
+          channels: [{ id: "optical", label: "\u73B0\u573A\u5B9A\u4F4D\u5F55\u50CF", src: "safety-dashboard/assets/inspection-pipe.png" }],
+          overlay: { type: "gas", label: "1 \u53F7\u6CD5\u5170\u6FC0\u5149\u7532\u70F7 18% LEL", box: [0.38, 0.36, 0.28, 0.22] }
+        },
+        criteria: {
+          kind: "numeric",
+          conclusion: "\u65E0\u8272\u53EF\u71C3\u6C14\u4F53\u9700\u4EE5\u4F20\u611F\u5668\u66F2\u7EBF\u6838\u9A8C\uFF1A\u7BA1\u5ECA 1 \u53F7\u6CD5\u5170\u5904\u6FC0\u5149\u7532\u70F7\u6D53\u5EA6\u5728 30 \u79D2\u5185\u7531 0% LEL \u8DC3\u5347\u81F3 18% LEL\uFF0C\u9AD8\u4E8E\u4E00\u7EA7\u544A\u8B66\u7EBF 10% LEL\uFF08\u8D85\u9650 +8% LEL\uFF09\u3002",
+          measured: 18,
+          threshold: 10,
+          baseline: 0,
+          min: 0,
+          max: 30,
+          unit: "% LEL",
+          measuredText: "18% LEL\uFF08\u6628\u65E5 0% LEL\uFF09",
+          standardText: "\u2264 10% LEL\uFF08\u53EF\u71C3\u6C14\u4F53\u4E00\u7EA7\u544A\u8B66\u9650\u503C\uFF09",
+          ruleSource: "\u6FC0\u5149\u7532\u70F7\u4F20\u611F\u5668\u89C4\u5219 GAS-CH4-10",
+          sensorTitle: "\u6FC0\u5149\u7532\u70F7\u4F20\u611F\u5668\u5B9E\u65F6\u6D53\u5EA6\u66F2\u7EBF\uFF08% LEL\uFF09",
+          sensorSeries: [
+            { time: "08:31:45", value: 0, status: "normal" },
+            { time: "08:31:50", value: 3, status: "normal" },
+            { time: "08:31:55", value: 9, status: "normal" },
+            { time: "08:32:00", value: 18, status: "danger" },
+            { time: "08:32:08", value: 15, status: "warn" },
+            { time: "08:32:15", value: 12, status: "warn" }
+          ]
+        },
+        timeline: [
+          { time: "08:31:45", label: "\u6302\u8F68\u62B5\u8FBE\u7BA1\u5ECA 1 \u53F7\u6CD5\u5170\u8FDB\u884C\u6FC0\u5149\u7532\u70F7\u626B\u63CF\uFF080% LEL\uFF09", status: "info" },
+          { time: "08:32:00", label: "\u7532\u70F7\u4F20\u611F\u5668\u5CF0\u503C 18% LEL \u8D8A\u9650\u89E6\u53D1\u544A\u8B66\uFF0C\u5F53\u524D\u672A\u786E\u8BA4", status: "warn" }
+        ]
       },
       {
         id: "A-06",
+        eventType: "alarm",
         time: "09:03",
         level: "warn",
         state: "\u5F85\u590D\u6838",
+        source: "\u8FB9\u5DE1\u8FB9\u68C0",
         category: "safeBehavior",
         taskId: "T-02",
         device: "B \u533A\u4E3B\u95E8",
         loc: "2 \u53F7\u95E8\u7981",
         defect: "\u672A\u8BC6\u522B\u5230\u5B89\u5168\u5E3D",
         pointId: "IP-B1",
-        owner: "\u5B89\u4FDD\u73ED",
         next: "\u6838\u5BF9\u5165\u573A\u5F71\u50CF",
         eviResult: "\u753B\u9762\u4E2D\u672A\u8BC6\u522B\u5230\u5B89\u5168\u5E3D",
         lastTime: "\u6628\u65E5 08:00",
         lastResult: "\u4F69\u6234\u6B63\u5E38",
-        bgImg: "safety-dashboard/assets/inspection-road.png"
+        bgImg: "safety-dashboard/assets/inspection-road.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "R-12 \u524D\u89C6\u5E7F\u89D2 \xB7 CAM-01",
+          capturedAt: "2026-06-24 09:03:00",
+          coverage: "09:02:50 \u2013 09:03:20",
+          duration: 30,
+          eventOffset: 10,
+          hasAudio: false,
+          channels: [{ id: "optical", label: "\u53EF\u89C1\u5149\u5F55\u50CF", src: "safety-dashboard/assets/inspection-road.png" }],
+          overlay: { type: "vision", label: "\u672A\u4F69\u6234\u5B89\u5168\u5E3D \xB7 \u7F6E\u4FE1\u5EA6 91%", box: [0.46, 0.28, 0.18, 0.34] }
+        },
+        criteria: {
+          kind: "recognition",
+          conclusion: "\u8FB9\u5DE1\u8FB9\u68C0\u9014\u7ECF B \u533A\u4E3B\u95E8 2 \u53F7\u95E8\u7981\uFF0C\u68C0\u51FA 1 \u540D\u5165\u573A\u4EBA\u5458\u672A\u4F69\u6234\u5B89\u5168\u5E3D\uFF08\u6A21\u578B\u7F6E\u4FE1\u5EA6 91%\uFF0C\u9AD8\u4E8E\u5224\u5B9A\u9608\u503C 80%\uFF09\u3002",
+          measuredText: "\u672A\u4F69\u6234\u5B89\u5168\u5E3D\uFF08\u7F6E\u4FE1\u5EA6 91%\uFF09",
+          standardText: "\u4EBA\u5458\u5165\u573A\u5B89\u5168\u5E3D\u4F69\u6234\u7387 100%\uFF08\u8BC6\u522B\u9608\u503C \u2265 80%\uFF09",
+          ruleSource: "\u5B89\u5168\u884C\u4E3A\u8BC6\u522B\u6A21\u578B PPE-HELMET-V3"
+        },
+        timeline: [
+          { time: "09:02:50", label: "R-12 \u9014\u7ECF B \u533A\u4E3B\u95E8 2 \u53F7\u95E8\u7981\u6267\u884C\u8FB9\u5DE1\u8FB9\u68C0\u8BC6\u522B", status: "info" },
+          { time: "09:03:00", label: "\u8BC6\u522B\u5230\u672A\u4F69\u6234\u5B89\u5168\u5E3D\u4EBA\u5458\uFF0C\u4E0A\u62A5\u5F85\u590D\u6838", status: "warn" }
+        ]
       },
       {
         id: "A-07",
+        eventType: "alarm",
         time: "10:37",
         level: "warn",
         state: "\u5F85\u590D\u6838",
@@ -17471,11 +19049,275 @@ void main() {
         device: "\u4ED3\u50A8 AP",
         loc: "C \u533A",
         defect: "\u4ED3\u50A8 AP \u79BB\u7EBF",
-        owner: "\u7F51\u7EDC\u503C\u73ED\u7EC4",
         next: "\u68C0\u67E5\u4F9B\u7535\u4E0E\u901A\u4FE1\u94FE\u8DEF",
         eviResult: "\u8BBE\u5907\u79BB\u7EBF\uFF0C\u672A\u6536\u5230\u5FC3\u8DF3",
         lastTime: "10:36",
-        lastResult: "\u5728\u7EBF"
+        lastResult: "\u5728\u7EBF",
+        video: {
+          status: "none",
+          reason: "\u7F51\u7EDC\u8BBE\u5907\u79BB\u7EBF\u7C7B\u4E8B\u4EF6\u65E0\u76F4\u63A5\u73B0\u573A\u89C6\u9891\uFF0C\u8BF7\u7ED3\u5408\u5728\u7EBF\u72B6\u6001\u8BC1\u636E\u6838\u67E5",
+          camera: "\u65E0\u5173\u8054\u673A\u4F4D",
+          capturedAt: "\u2014",
+          coverage: "\u65E0\u73B0\u573A\u89C6\u9891"
+        },
+        criteria: {
+          kind: "recognition",
+          conclusion: "C \u533A\u4ED3\u50A8 AP\uFF08AP-C3\uFF09\u81EA 10:36 \u540E\u8FDE\u7EED\u4E22\u5931\u5FC3\u8DF3\u5305\uFF0C\u8BBE\u5907\u76D1\u6D4B\u5224\u5B9A\u4E3A\u901A\u4FE1\u79BB\u7EBF\u3002",
+          measuredText: "\u8FDE\u7EED\u5931\u8054\uFF08\u6700\u540E\u5728\u7EBF 10:36\uFF09",
+          standardText: "\u5FC3\u8DF3\u8D85\u65F6 \u2265 60 s \u89E6\u53D1\u79BB\u7EBF\u544A\u8B66",
+          ruleSource: "\u65E0\u7EBF\u63A5\u5165\u70B9\u5FC3\u8DF3\u76D1\u6D4B\u89C4\u5219 NET-AP-HB60"
+        },
+        timeline: [
+          { time: "10:36:00", label: "\u6700\u540E\u4E00\u6B21\u6536\u5230 AP-C3 \u5FC3\u8DF3\uFF08\u4FE1\u53F7 -87 dBm\uFF09", status: "info" },
+          { time: "10:37:00", label: "\u5FC3\u8DF3\u8D85\u65F6 60 s\uFF0C\u8BBE\u5907\u76D1\u6D4B\u89E6\u53D1\u79BB\u7EBF\u544A\u8B66", status: "warn" }
+        ]
+      },
+      {
+        id: "A-10",
+        eventType: "alarm",
+        time: "10:22",
+        level: "warn",
+        state: "\u672A\u786E\u8BA4",
+        source: "\u73AF\u5883\u76D1\u6D4B",
+        category: "env",
+        taskId: "T-01",
+        device: "\u52A8\u529B\u7AD9\u623F\u4E1C\u4FA7",
+        loc: "E \u533A\u538B\u7F29\u673A\u95F4",
+        defect: "\u73AF\u5883\u566A\u58F0\u8D85\u6807 92 dB",
+        pointId: "IP-E3",
+        next: "\u6838\u67E5\u9694\u97F3\u7F69\u5BC6\u5C01\u4E0E\u4F5C\u4E1A\u9632\u62A4",
+        eviResult: "\u73AF\u5883\u566A\u58F0\u4F20\u611F\u5668\u5CF0\u503C 92 dB\uFF08\u4E0A\u9650 85 dB\uFF09",
+        lastTime: "\u6628\u65E5 10:20",
+        lastResult: "79 dB",
+        bgImg: "safety-dashboard/assets/inspection-plant.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "R-07 \u524D\u89C6\u5E7F\u89D2 \xB7 CAM-01",
+          capturedAt: "2026-06-24 10:22:00",
+          coverage: "10:21:45 \u2013 10:22:15",
+          duration: 30,
+          eventOffset: 14,
+          hasAudio: false,
+          channels: [{ id: "optical", label: "\u73AF\u5883\u73B0\u573A\u5F55\u50CF", src: "safety-dashboard/assets/inspection-plant.png" }],
+          overlay: { type: "env", label: "\u73AF\u5883\u566A\u58F0 92 dB\uFF08\u4E0A\u9650 85 dB\uFF09", box: [0.24, 0.26, 0.34, 0.3] }
+        },
+        criteria: {
+          kind: "numeric",
+          conclusion: "E \u533A\u538B\u7F29\u673A\u95F4\u73AF\u5883\u566A\u58F0\u4F20\u611F\u5668\u8FDE\u7EED 15 \u79D2\u9AD8\u4E8E 85 dB \u804C\u4E1A\u5065\u5EB7\u9650\u503C\uFF0C\u5CF0\u503C\u8FBE 92 dB\uFF08\u8D85\u9650 +7 dB\uFF09\u3002",
+          measured: 92,
+          threshold: 85,
+          baseline: 79,
+          min: 50,
+          max: 110,
+          unit: "dB",
+          measuredText: "92 dB\uFF08\u6628\u65E5 79 dB\uFF0C+13 dB\uFF09",
+          standardText: "\u2264 85 dB\uFF08\u751F\u4EA7\u8F66\u95F4\u566A\u58F0\u63A7\u5236\u9650\u503C\uFF09",
+          ruleSource: "\u73AF\u5883\u58F0\u538B\u4F20\u611F\u5668\u89C4\u5219 ENV-NOISE-85",
+          sensorTitle: "\u73AF\u5883\u566A\u58F0\u4F20\u611F\u5668\u5B9E\u65F6\u66F2\u7EBF\uFF08dB\uFF09",
+          sensorSeries: [
+            { time: "10:21:45", value: 78, status: "normal" },
+            { time: "10:21:52", value: 83, status: "normal" },
+            { time: "10:21:58", value: 88, status: "warn" },
+            { time: "10:22:04", value: 92, status: "danger" },
+            { time: "10:22:10", value: 90, status: "warn" },
+            { time: "10:22:15", value: 89, status: "warn" }
+          ]
+        },
+        timeline: [
+          { time: "10:21:45", label: "R-07 \u8FDB\u5165\u538B\u7F29\u673A\u95F4\u91C7\u96C6\u73AF\u5883\u53C2\u6570\uFF0878 dB\uFF09", status: "info" },
+          { time: "10:22:04", label: "\u73AF\u5883\u566A\u58F0\u5347\u81F3 92 dB \u8D8A\u9650\u89E6\u53D1\u544A\u8B66", status: "warn" }
+        ]
+      },
+      {
+        id: "A-11",
+        eventType: "alarm",
+        time: "09:42",
+        level: "warn",
+        state: "\u5F85\u590D\u6838",
+        source: "\u5B9A\u70B9\u5DE1\u68C0",
+        category: "appearance",
+        taskId: "T-03",
+        device: "\u7BA1\u5ECA\u4E2D\u6BB5\u7ACB\u67F1",
+        loc: "B \u533A 3 \u53F7\u7BA1\u67B6",
+        defect: "\u6CD5\u5170\u5E95\u90E8\u7591\u4F3C\u6E17\u6F0F\u6CB9\u6E0D",
+        pointId: "IP-076",
+        next: "\u6838\u67E5\u5BC6\u5C01\u57AB\u7247\u4E0E\u5730\u9762\u6CB9\u6E0D",
+        eviResult: "\u89C6\u89C9\u8BC6\u522B\u68C0\u51FA\u6CD5\u5170\u4E0B\u65B9\u6CB9\u6E0D\u6E17\u6F0F\u533A\u57DF\uFF08\u7F6E\u4FE1\u5EA6 88%\uFF09",
+        lastTime: "\u6628\u65E5 08:45",
+        lastResult: "\u8868\u9762\u5E72\u71E5\u65E0\u6E17\u6F0F",
+        bgImg: "safety-dashboard/assets/inspection-pipe.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "\u6302\u8F68\u5B9A\u70B9\u4E91\u53F0 \xB7 RAIL-CAM-01",
+          capturedAt: "2026-06-24 09:42:00",
+          coverage: "09:41:48 \u2013 09:42:18",
+          duration: 30,
+          eventOffset: 12,
+          hasAudio: false,
+          channels: [{ id: "optical", label: "\u9AD8\u6E05\u5916\u89C2\u5F55\u50CF", src: "safety-dashboard/assets/inspection-pipe.png" }],
+          overlay: { type: "vision", label: "\u5916\u89C2\u7F3A\u9677\uFF1A\u6CD5\u5170\u6E17\u6F0F\u6CB9\u6E0D\uFF0888%\uFF09", box: [0.34, 0.42, 0.28, 0.24] }
+        },
+        criteria: {
+          kind: "recognition",
+          conclusion: "\u5B9A\u70B9\u5916\u89C2\u68C0\u67E5\u8BC6\u522B\u5230\u7BA1\u5ECA 3 \u53F7\u7BA1\u67B6\u6CD5\u5170\u5E95\u90E8\u51FA\u73B0\u6DF1\u8272\u6CB9\u6E0D\u6E17\u6F0F\u7279\u5F81\uFF08\u7F6E\u4FE1\u5EA6 88%\uFF0C\u9AD8\u4E8E\u5224\u5B9A\u9608\u503C 75%\uFF09\u3002",
+          measuredText: "\u7591\u4F3C\u6CB9\u6E0D\u6E17\u6F0F\uFF08\u9762\u79EF\u7EA6 12 cm\xB2 \xB7 \u7F6E\u4FE1\u5EA6 88%\uFF09",
+          standardText: "\u9759\u5BC6\u5C01\u6CD5\u5170\u53CA\u7BA1\u67B6\u5916\u89C2\u65E0\u8DD1\u5192\u6EF4\u6F0F\uFF08\u8BC6\u522B\u9608\u503C \u2265 75%\uFF09",
+          ruleSource: "\u8BBE\u5907\u5916\u89C2\u7F3A\u9677\u6A21\u578B VIS-LEAK-V2"
+        },
+        timeline: [
+          { time: "09:41:48", label: "\u6302\u8F68\u62B5\u8FBE\u7BA1\u5ECA 3 \u53F7\u7BA1\u67B6\u6267\u884C\u5B9A\u70B9\u5916\u89C2\u62CD\u6444", status: "info" },
+          { time: "09:42:00", label: "\u5916\u89C2\u8BC6\u522B\u68C0\u51FA\u6CD5\u5170\u6E17\u6F0F\u6CB9\u6E0D\uFF0C\u4E0A\u62A5\u5F85\u590D\u6838", status: "warn" }
+        ]
+      },
+      {
+        id: "A-12",
+        eventType: "alarm",
+        time: "10:08",
+        level: "warn",
+        state: "\u672A\u786E\u8BA4",
+        source: "\u5B9A\u70B9\u5DE1\u68C0",
+        category: "meter",
+        taskId: "T-01",
+        device: "\u51B7\u5A92\u51FA\u53E3\u538B\u529B\u8868",
+        loc: "E \u533A 3 \u53F7\u673A\u7EC4",
+        defect: "\u538B\u529B\u8868\u8BFB\u6570\u8D85\u9650 1.85 MPa",
+        pointId: "IP-E3",
+        next: "\u6838\u5BF9\u51FA\u53E3\u9600\u95E8\u5F00\u5EA6\u4E0E\u538B\u529B\u8868\u6821\u9A8C\u503C",
+        eviResult: "\u8868\u8BA1\u89C6\u89C9\u8BFB\u6570 1.85 MPa\uFF08\u4E0A\u9650 1.60 MPa\uFF09",
+        lastTime: "\u6628\u65E5 10:05",
+        lastResult: "1.32 MPa",
+        bgImg: "safety-dashboard/assets/inspection-plant.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "R-07 \u957F\u7126\u4E91\u53F0 \xB7 CAM-02",
+          capturedAt: "2026-06-24 10:08:00",
+          coverage: "10:07:48 \u2013 10:08:18",
+          duration: 30,
+          eventOffset: 12,
+          hasAudio: false,
+          channels: [{ id: "optical", label: "\u8868\u8BA1\u7279\u5199\u5F55\u50CF", src: "safety-dashboard/assets/inspection-plant.png" }],
+          overlay: { type: "meter", label: "\u6307\u9488\u8BFB\u6570 1.85 MPa\uFF08\u4E0A\u9650 1.60 MPa\uFF09", box: [0.44, 0.3, 0.2, 0.26] }
+        },
+        criteria: {
+          kind: "numeric",
+          conclusion: "\u5B9A\u70B9\u957F\u7126\u8BC6\u522B\u51B7\u5A92\u51FA\u53E3\u6307\u9488\u538B\u529B\u8868\u8BFB\u6570\u4E3A 1.85 MPa\uFF0C\u8D85\u51FA\u5DE5\u827A\u4E0A\u9650 1.60 MPa\uFF08\u8D85\u9650 +0.25 MPa\uFF09\u3002",
+          measured: 1.85,
+          threshold: [0.8, 1.6],
+          baseline: 1.32,
+          min: 0.4,
+          max: 2.2,
+          unit: "MPa",
+          measuredText: "1.85 MPa\uFF08\u6628\u65E5 1.32 MPa\uFF0C+0.53 MPa\uFF09",
+          standardText: "0.80\u20131.60 MPa\uFF08\u51B7\u5A92\u51FA\u53E3\u8FD0\u884C\u538B\u529B\u533A\u95F4\uFF09",
+          ruleSource: "\u6307\u9488\u8868\u8BA1\u89C6\u89C9\u8BFB\u6570\u89C4\u5219 METER-PRESS-16"
+        },
+        timeline: [
+          { time: "10:07:48", label: "R-07 \u5207\u6362\u957F\u7126\u955C\u5934\u5BF9\u51C6\u51B7\u5A92\u51FA\u53E3\u538B\u529B\u8868", status: "info" },
+          { time: "10:08:00", label: "\u8BC6\u522B\u6307\u9488\u8BFB\u6570 1.85 MPa \u8D8A\u9650\u89E6\u53D1\u544A\u8B66", status: "warn" }
+        ]
+      },
+      {
+        id: "A-08",
+        eventType: "warning",
+        time: "10:28",
+        level: "warn",
+        state: "\u5F85\u6838\u67E5",
+        source: "\u8D8B\u52BF\u9884\u8B66",
+        taskId: "T-01",
+        device: "E \u533A\u53D8\u538B\u5668",
+        loc: "\u5957\u7BA1\u63A5\u5934",
+        defect: "\u5957\u7BA1\u6E29\u5EA6\u6301\u7EED\u4E0A\u5347\u9884\u8B66",
+        pointId: "IP-012",
+        next: "\u5173\u6CE8\u4E0B\u5468\u671F\u6E29\u5347\u8D8B\u52BF",
+        eviResult: "\u8FD1 3 \u6B21\u6D4B\u6E29\u7531 58 \u2103 \u8FDE\u7EED\u5347\u81F3 66 \u2103\uFF08\u903C\u8FD1 70 \u2103 \u544A\u8B66\u7EBF\uFF09",
+        lastTime: "\u6628\u65E5 16:00",
+        lastResult: "62 \u2103",
+        bgImg: "safety-dashboard/assets/inspection-plant.png",
+        thermalImg: "safety-dashboard/assets/inspection-thermal.png",
+        video: {
+          status: "ready",
+          demo: true,
+          camera: "R-07 \u53CC\u5149\u4E91\u53F0 \xB7 CAM-01",
+          capturedAt: "2026-06-24 10:28:00",
+          coverage: "10:27:45 \u2013 10:28:15",
+          duration: 30,
+          eventOffset: 14,
+          hasAudio: false,
+          channels: [
+            { id: "thermal", label: "\u70ED\u6210\u50CF\u5F55\u50CF", src: "safety-dashboard/assets/inspection-thermal.png" },
+            { id: "optical", label: "\u53EF\u89C1\u5149\u5F55\u50CF", src: "safety-dashboard/assets/inspection-plant.png" }
+          ],
+          overlay: { type: "thermal", label: "\u5957\u7BA1\u63A5\u5934 66.0 \u2103\uFF08\u9884\u8B66\u7EBF 65 \u2103\uFF09", box: [0.4, 0.32, 0.22, 0.24] }
+        },
+        criteria: {
+          kind: "numeric",
+          conclusion: "\u53D8\u538B\u5668\u5957\u7BA1\u63A5\u5934\u6E29\u5EA6\u8FDE\u7EED 3 \u5468\u671F\u4E0A\u5347\uFF0C\u5F53\u524D 66 \u2103 \u5DF2\u8FC7\u9884\u8B66\u7EBF\uFF0865 \u2103\uFF09\uFF0C\u5C1A\u672A\u89E6\u53CA 70 \u2103 \u544A\u8B66\u7EBF\u3002",
+          measured: 66,
+          warnThreshold: 65,
+          alarmThreshold: 70,
+          baseline: 58,
+          min: 35,
+          max: 85,
+          unit: "\u2103",
+          measuredText: "66 \u2103\uFF08\u8FDE\u7EED 3 \u6B21\u62AC\u5347 +8 \u2103\uFF09",
+          standardText: "\u6B63\u5E38 < 65 \u2103\uFF1B\u9884\u8B66 \u2265 65 \u2103\uFF1B\u544A\u8B66 \u2265 70 \u2103",
+          ruleSource: "\u8BBE\u5907\u6E29\u5347\u8D8B\u52BF\u9884\u8B66\u6A21\u578B TREND-TEMP-01"
+        },
+        timeline: [
+          { time: "10:27:45", label: "R-07 \u5B8C\u6210\u53D8\u538B\u5668\u5957\u7BA1\u5468\u671F\u7EA2\u5916\u91C7\u6837", status: "info" },
+          { time: "10:28:00", label: "\u6E29\u5347\u659C\u7387\u547D\u4E2D\u8D8B\u52BF\u89C4\u5219\uFF0C\u751F\u6210\u9884\u8B66\uFF08\u672A\u5347\u7EA7\u544A\u8B66\uFF09", status: "warn" }
+        ]
+      },
+      {
+        id: "A-09",
+        eventType: "warning",
+        time: "10:39",
+        level: "info",
+        state: "\u5F85\u6838\u67E5",
+        source: "\u88C5\u7F6E\u8D8B\u52BF\u9884\u8B66",
+        device: "\u5408\u6210\u88C5\u7F6E \xB7 \u6C28\u6C14\u76D1\u6D4B",
+        loc: "\u5408\u6210\u5854\u533A",
+        defect: "\u6C28\u6C14\u6D53\u5EA6\u4E0A\u5347\u8D8B\u52BF\u9884\u8B66",
+        next: "\u7ED3\u5408 GDS \u8FDC\u7AEF\u66F2\u7EBF\u590D\u6838",
+        eviResult: "\u673A\u5668\u4EBA\u91C7\u96C6 14 ppm\uFF0C\u8F83 1 \u5C0F\u65F6\u524D\uFF088 ppm\uFF09\u4E0A\u5347\u660E\u663E\uFF0C\u4F4E\u4E8E 25 ppm \u544A\u8B66\u7EBF",
+        lastTime: "09:39",
+        lastResult: "8 ppm",
+        video: {
+          status: "none",
+          reason: "\u7EAF\u6570\u636E\u8D8B\u52BF\u9884\u8B66\uFF0C\u672A\u5173\u8054\u73B0\u573A\u89C6\u9891\u7247\u6BB5\uFF0C\u4EE5\u539F\u59CB\u6C14\u4F53\u4F20\u611F\u5668\u66F2\u7EBF\u4E3A\u4E3B\u8981\u5224\u636E",
+          camera: "\u65E0\u5173\u8054\u673A\u4F4D",
+          capturedAt: "\u2014",
+          coverage: "\u65E0\u73B0\u573A\u89C6\u9891"
+        },
+        criteria: {
+          kind: "numeric",
+          conclusion: "\u5408\u6210\u88C5\u7F6E\u6C28\u6C14\u4F20\u611F\u5668\u91C7\u6837\u503C 1 \u5C0F\u65F6\u5185\u7531 10 ppm \u5347\u81F3 14 ppm\uFF0C\u5DF2\u8FBE\u8D8B\u52BF\u9884\u8B66\u7EBF 12 ppm\uFF0C\u4F4E\u4E8E 25 ppm \u544A\u8B66\u7EBF\u3002",
+          measured: 14,
+          warnThreshold: 12,
+          alarmThreshold: 25,
+          baseline: 10,
+          min: 0,
+          max: 30,
+          unit: "ppm",
+          measuredText: "14 ppm\uFF08\u8FDC\u7AEF GDS 12 ppm\uFF09",
+          standardText: "\u6B63\u5E38 < 12 ppm\uFF1B\u8D8B\u52BF\u9884\u8B66 \u2265 12 ppm\uFF1B\u544A\u8B66 \u2265 25 ppm",
+          ruleSource: "\u88C5\u7F6E\u6C14\u4F53\u8D8B\u52BF\u9884\u8B66\u89C4\u5219 GDS-NH3-TREND",
+          sensorTitle: "\u6C28\u6C14\u4F20\u611F\u5668\u6D53\u5EA6\u8D8B\u52BF\u66F2\u7EBF\uFF08ppm\uFF09",
+          sensorSeries: [
+            { time: "08:39", value: 8, status: "normal" },
+            { time: "09:09", value: 9, status: "normal" },
+            { time: "09:39", value: 10, status: "normal" },
+            { time: "10:09", value: 12, status: "warn" },
+            { time: "10:39", value: 14, status: "warn" }
+          ]
+        },
+        timeline: [
+          { time: "09:39:00", label: "\u4E0A\u4E00\u5468\u671F\u673A\u5668\u4EBA\u6C28\u6C14\u91C7\u6837 8 ppm", status: "info" },
+          { time: "10:39:00", label: "\u5F53\u524D\u91C7\u6837 14 ppm\uFF0C\u89E6\u53D1\u88C5\u7F6E\u8D8B\u52BF\u9884\u8B66", status: "warn" }
+        ]
       }
     ],
     docks: [
@@ -17501,9 +19343,30 @@ void main() {
           state: "\u8FD0\u884C",
           objects: [{ name: "\u7A7A\u538B\u673A\u7EC4", count: 3 }, { name: "\u7CBE\u998F\u5854", count: 1 }, { name: "\u6C27\u538B\u673A", count: 2 }],
           comparisons: [
-            { system: "GDS", metric: "\u6C27\u7EAF\u5EA6", precision: 1, remote: sample(99.6, "%", "10:38"), robot: sample(99.4, "%", "10:38") },
-            { system: "SIS", metric: "\u4E3B\u51B7\u6DB2\u4F4D", precision: 1, remote: sample(82, "%", "10:38"), robot: sample(81.5, "%", "10:38") },
-            { system: "CDS", metric: "\u7A7A\u5206\u8D1F\u8377", precision: 1, remote: sample(78.5, "%", "10:38"), robot: sample(78.1, "%", "10:38") }
+            {
+              system: "GDS",
+              metric: "\u6C27\u7EAF\u5EA6",
+              precision: 1,
+              remote: sample(99.6, "%", "10:38"),
+              robot: sample(99.4, "%", "10:38"),
+              history: [{ time: "08:38", remote: 99.6, robot: 99.5 }, { time: "09:08", remote: 99.6, robot: 99.5 }, { time: "09:38", remote: 99.5, robot: 99.4 }, { time: "10:08", remote: 99.6, robot: 99.4 }, { time: "10:38", remote: 99.6, robot: 99.4 }]
+            },
+            {
+              system: "SIS",
+              metric: "\u4E3B\u51B7\u6DB2\u4F4D",
+              precision: 1,
+              remote: sample(82, "%", "10:38"),
+              robot: sample(81.5, "%", "10:38"),
+              history: [{ time: "08:38", remote: 81.8, robot: 81.4 }, { time: "09:08", remote: 81.9, robot: 81.5 }, { time: "09:38", remote: 82.1, robot: 81.6 }, { time: "10:08", remote: 82, robot: 81.6 }, { time: "10:38", remote: 82, robot: 81.5 }]
+            },
+            {
+              system: "CDS",
+              metric: "\u7A7A\u5206\u8D1F\u8377",
+              precision: 1,
+              remote: sample(78.5, "%", "10:38"),
+              robot: sample(78.1, "%", "10:38"),
+              history: [{ time: "08:38", remote: 78.2, robot: 77.9 }, { time: "09:08", remote: 78.4, robot: 78 }, { time: "09:38", remote: 78.6, robot: 78.2 }, { time: "10:08", remote: 78.5, robot: 78.1 }, { time: "10:38", remote: 78.5, robot: 78.1 }]
+            }
           ]
         },
         {
@@ -17513,9 +19376,30 @@ void main() {
           state: "\u8FD0\u884C",
           objects: [{ name: "\u5408\u6210\u5854", count: 2 }, { name: "\u5FAA\u73AF\u6C14\u538B\u7F29\u673A", count: 2 }, { name: "\u6C28\u5206\u79BB\u5668", count: 1 }],
           comparisons: [
-            { system: "GDS", metric: "\u6C28\u6C14\u6D53\u5EA6", precision: 0, remote: sample(12, "ppm", "10:39"), robot: sample(14, "ppm", "10:39") },
-            { system: "SIS", metric: "\u5408\u6210\u5854\u538B\u529B", precision: 2, remote: sample(14.2, "MPa", "10:39"), robot: sample(14.18, "MPa", "10:39") },
-            { system: "CDS", metric: "\u5FAA\u73AF\u6C14\u6D41\u91CF", precision: 0, remote: sample(156e3, "Nm\xB3/h", "10:39"), robot: sample(155200, "Nm\xB3/h", "10:39") }
+            {
+              system: "GDS",
+              metric: "\u6C28\u6C14\u6D53\u5EA6",
+              precision: 0,
+              remote: sample(12, "ppm", "10:39"),
+              robot: sample(14, "ppm", "10:39"),
+              history: [{ time: "08:39", remote: 7, robot: 8 }, { time: "09:09", remote: 8, robot: 9 }, { time: "09:39", remote: 9, robot: 10 }, { time: "10:09", remote: 11, robot: 12 }, { time: "10:39", remote: 12, robot: 14 }]
+            },
+            {
+              system: "SIS",
+              metric: "\u5408\u6210\u5854\u538B\u529B",
+              precision: 2,
+              remote: sample(14.2, "MPa", "10:39"),
+              robot: sample(14.18, "MPa", "10:39"),
+              history: [{ time: "08:39", remote: 14.19, robot: 14.17 }, { time: "09:09", remote: 14.2, robot: 14.18 }, { time: "09:39", remote: 14.21, robot: 14.19 }, { time: "10:09", remote: 14.2, robot: 14.18 }, { time: "10:39", remote: 14.2, robot: 14.18 }]
+            },
+            {
+              system: "CDS",
+              metric: "\u5FAA\u73AF\u6C14\u6D41\u91CF",
+              precision: 0,
+              remote: sample(156e3, "Nm\xB3/h", "10:39"),
+              robot: sample(155200, "Nm\xB3/h", "10:39"),
+              history: [{ time: "08:39", remote: 155400, robot: 154900 }, { time: "09:09", remote: 155800, robot: 155100 }, { time: "09:39", remote: 156100, robot: 155300 }, { time: "10:09", remote: 155900, robot: 155200 }, { time: "10:39", remote: 156e3, robot: 155200 }]
+            }
           ]
         }
       ]
@@ -17540,6 +19424,7 @@ void main() {
         ];
         coordsById[id2] = coords;
         const alert = data.alerts.find((a) => a.pointId === id2 && isOpenAlert(a));
+        const checkForPoint = data.inspectionChecks.find((c) => c.pointId === id2 || c.target === id2);
         const reached = current >= index;
         return {
           id: id2,
@@ -17548,6 +19433,8 @@ void main() {
           area: plan.area,
           parkingId: `PS-${number}`,
           reached,
+          plannedTime: checkForPoint?.due || null,
+          plannedLabel: checkForPoint?.due ? "\u8BA1\u5212\u68C0\u67E5" : null,
           status: alert?.level || (reached ? "arrived" : "pending"),
           monitorPoints: measurements.find((item) => item.id === id2)?.monitorPoints || [],
           objects: objects.map(([name2, method], i) => ({ id: `OBJ-${number}-${i + 1}`, name: name2, method }))
@@ -18230,16 +20117,18 @@ void main() {
     const route = state.lastClick.type === "route" && state.lastClick.id;
     const points = visible.filter((item) => item.kind === "point" && (!route || item.taskId === route));
     const count = document.getElementById("map-counts");
-    count.textContent = getLayers(state.mapUi).points ? `${points.length} \u4E2A\u5DE1\u68C0\u70B9 \xB7 ${points.reduce((sum, p) => sum + p.objects.length, 0)} \u4E2A\u5DE1\u68C0\u5BF9\u8C61` : state.mapUi.mode === "work" ? `${visible.filter((f) => f.kind === "work").length} \u9879\u4F5C\u4E1A\u770B\u62A4` : "";
-    map.update(features, state.mapUi, state.lastClick.id, state.lastClick.waypoint);
+    const scopeCount = features.filter((f) => f.kind === "point" && (!route || f.taskId === route)).length;
+    count.innerHTML = getLayers(state.mapUi).points ? `${route ? "\u672C\u4EFB\u52A1" : `<button data-review="plans/all">\u4ECA\u65E5 ${DATA.patrolSchedules.length} \u4E2A\u5DE1\u68C0\u4EFB\u52A1</button>`} \xB7 <button data-review="points/${route || "all"}">${scopeCount} \u4E2A\u505C\u8F66\u4F4D\u7F6E${points.length < scopeCount ? "\uFF08\u53EF\u89C1 " + points.length + "\uFF09" : ""}</button>` : state.mapUi.mode === "work" ? `${visible.filter((f) => f.kind === "work").length} \u9879\u4F5C\u4E1A\u770B\u62A4` : "";
+    const routes = features.filter((f) => f.kind !== "route" || f.id === route || DATA.robots.length <= 10 && f.state === "running" && DATA.robots.some((r) => r.taskId === f.id));
+    map.update(routes, state.mapUi, state.lastClick.id, state.lastClick.waypoint);
   };
   var getAllInspectionPoints = () => {
-    const all = [];
+    const all2 = [];
     Object.keys(DATA.taskHierarchy).forEach((tk) => {
       const points = DATA.taskHierarchy[tk].inspectionPoints || [];
-      points.forEach((p) => all.push({ ...p, taskId: tk }));
+      points.forEach((p) => all2.push({ ...p, taskId: tk }));
     });
-    return all;
+    return all2;
   };
   var parseMetricValueParts = (raw) => {
     const val = String(raw || "");
@@ -18429,6 +20318,7 @@ void main() {
   };
   var showDetail = (title, description, content, kind = "metric") => {
     detailOverlay.dataset.kind = kind;
+    detailOverlay.setAttribute("aria-modal", String(kind !== "inspector"));
     if (detailOverlay.style.display !== "flex") previousFocus = document.activeElement;
     document.getElementById("detail-title").textContent = title;
     detailBody.innerHTML = `<p class="detail-description">${description}</p>${content || '<div class="empty-message">\u6682\u65E0\u8BB0\u5F55</div>'}`;
@@ -18442,7 +20332,7 @@ void main() {
     <button type="button" class="detail-row" data-locate="${target || ""}" ${target ? "" : "disabled"}>
       <span><strong>${label}</strong><span>${meta}</span></span><b>${stateLabel} ${target ? "\u203A" : ""}</b>
     </button>`;
-  var detailFields = (fields) => `<dl class="detail-fields">${fields.map(([name, value]) => `<div><dt>${name}</dt><dd>${value || "\u6682\u65E0\u8BB0\u5F55"}</dd></div>`).join("")}</dl>`;
+  var detailFields = (fields2) => `<dl class="detail-fields">${fields2.map(([name, value]) => `<div><dt>${name}</dt><dd>${value || "\u6682\u65E0\u8BB0\u5F55"}</dd></div>`).join("")}</dl>`;
   var renderAlertPreview = (views) => {
     const frame = detailBody.querySelector(".alert-frame");
     const caption = detailBody.querySelector(".alert-preview figcaption");
@@ -18527,92 +20417,402 @@ void main() {
     state.alertView = null;
     if (views.length) renderAlertPreview(views);
   };
-  var showAlertList = (category) => {
-    const { open, critical } = getMetrics().alerts;
-    const alerts = category === "critical" ? critical : open;
-    const title = category === "critical" ? "\u672A\u95ED\u73AF\u4E25\u91CD\u544A\u8B66" : "\u5168\u90E8\u672A\u95ED\u73AF\u544A\u8B66";
-    showDetail(
-      title,
-      `\u5171 ${alerts.length} \u8D77\uFF0C\u5305\u542B\u5DF2\u53D1\u5355\u4F46\u5C1A\u672A\u5173\u95ED\u7684\u544A\u8B66\u3002`,
-      alerts.map((alert) => detailRow(
-        `${alert.time}\u3000${alert.defect}`,
-        `${alertSource(alert)} \xB7 ${alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"}`,
-        `${ALARM_LEVEL_LABEL[alert.level]} \xB7 ${alert.state}`,
-        alert.id
-      )).join("")
-    );
-  };
-  var showSampleDetail = (id2, system) => {
-    const unit = DATA.businessOntology.units.find((unit2) => unit2.id === id2);
-    const item = unit.comparisons.find((item2) => item2.system === system);
-    const result = compareSamples(item);
-    const reading = (sample2) => sample2 && Number.isFinite(sample2.value) ? `${formatNumber(sample2.value, item.precision)} ${sample2.unit || "\u5355\u4F4D\u5F85\u6838"} \xB7 ${sample2.time || "\u65F6\u95F4\u672A\u77E5"} \xB7 ${sample2.quality === "valid" ? "\u6709\u6548" : "\u5F85\u590D\u6838"}` : "\u6682\u65E0\u6570\u636E";
-    showDetail(`${unit.name} \xB7 ${item.metric}`, "\u6F14\u793A\u6570\u636E\uFF0C\u73B0\u573A\u7CFB\u7EDF\u6620\u5C04\u548C\u62A5\u8B66\u9608\u503C\u5C1A\u672A\u786E\u8BA4\u3002\u504F\u5DEE\u4EC5\u4F9B\u5BF9\u7167\u3002", detailFields([
-      [`\u8FDC\u7AEF \xB7 ${system}`, reading(item.remote)],
-      ["\u673A\u5668\u4EBA\u91C7\u96C6", reading(item.robot)],
-      ["\u504F\u5DEE\uFF08\u673A\u5668\u4EBA\u51CF\u8FDC\u7AEF\uFF09", result.reason || `${formatDelta(item)} ${result.unit}`],
-      ["\u88C5\u7F6E\u8BBE\u5907", unit.objects.map((o) => `${o.name} ${o.count} \u53F0`).join(" \xB7 ")]
-    ]));
-  };
-  var showMetricDetail = (key) => {
-    const { quality, guards, fleet } = getMetrics();
-    if (key === "alerts") return showAlertList();
-    if (key === "critical") return showAlertList("critical");
-    if (key === "quality" || key === "gaps") {
-      const checks = quality.due.filter((check) => key === "quality" || check.outcome !== "valid");
-      const summary = `\u622A\u81F3 ${DATA.snapshot.time}\uFF0C\u5E94\u68C0 ${quality.due.length} \u9879\uFF0C\u6709\u6548 ${quality.valid} \u9879\u3002\u68C0\u51FA\u5F02\u5E38\u4E14\u8BC1\u636E\u6709\u6548\u7684\u68C0\u67E5\u4E5F\u8BA1\u5165\u6709\u6548\u5DE1\u68C0\u3002`;
-      showDetail(
-        key === "quality" ? "\u6709\u6548\u5DE1\u68C0\u7387 \xB7 \u5230\u671F\u660E\u7EC6" : "\u5DE1\u68C0\u7F3A\u53E3 \xB7 \u5F85\u6838\u4E0E\u8865\u68C0",
-        summary,
-        checks.map((check) => {
-          const schedule = DATA.patrolSchedules.find((item) => item.id === check.scheduleId);
-          const outcome = check.outcome;
-          const note = { missed: "\u5230\u671F\u65E0\u6267\u884C\u8BB0\u5F55\uFF0C\u9700\u8865\u68C0", blocked: check.latest?.reason, valid: check.latest?.evidence, unknown: "\u8BB0\u5F55\u4E0D\u5B8C\u6574\uFF0C\u5F85\u6838\u9A8C" }[outcome];
-          return detailRow(`${check.name} \xB7 ${check.due} \u5230\u671F`, `${schedule?.robotId || "\u5F85\u5206\u914D"} \xB7 ${note}`, CHECK_LABEL[outcome], check.target);
-        }).join("")
-      );
-    } else if (key === "patrols") {
-      const schedules = DATA.patrolSchedules;
-      const unassigned = schedules.filter((item) => item.state === "pending" && !item.robotId).length;
-      const byType = ["\u56DB\u8F6E", "\u6302\u8F68"].map((type) => {
-        const group = schedules.filter((item) => item.type === type);
-        const counts = Object.entries(PATROL_STATUS).map(([state2, label]) => `${label} ${group.filter((item) => item.state === state2).length}`);
-        return `${type} ${group.length} \u9879\uFF08${counts.join("\u3001")}\uFF09`;
-      });
-      showDetail(
-        "\u5DE1\u68C0\u4EFB\u52A1 \xB7 \u5F53\u65E5\u6392\u671F",
-        `${byType.join("\uFF0C")}\u3002\u5F85\u5206\u914D ${unassigned} \u9879\u3002\u70B9\u51FB\u5E26\u6709\u7BAD\u5934\u7684\u4EFB\u52A1\u67E5\u770B\u8DEF\u7EBF\u3002`,
-        schedules.map((item) => detailRow(
-          `${item.id} \xB7 ${item.name}`,
-          `${item.type} \xB7 ${item.window} \xB7 ${item.robotId || "\u5F85\u5206\u914D"}`,
-          PATROL_STATUS[item.state] || "\u5F85\u6838",
-          item.taskId
-        )).join("")
-      );
-    } else if (key === "guards") {
-      showDetail(
-        "\u4F5C\u4E1A\u770B\u62A4 \xB7 \u5F53\u65E5\u6392\u671F",
-        `${guards.permits} \u5F20\u4F5C\u4E1A\u7968\uFF0C${guards.tasks} \u9879\u4EFB\u52A1\uFF0C\u5DF2\u542F\u52A8 ${guards.executions} \u6B21\u6267\u884C\u3002\u8DDF\u968F\u5DE1\u68C0\u5171\u7528\u6267\u884C\u8F66\u8F86\u3002`,
-        DATA.workTickets.map((task) => detailRow(
-          `${task.name} \xB7 ${task.areaName}`,
-          `${task.ticketNo} \xB7 ${task.window} \xB7 ${task.robotId || "\u5F85\u5206\u914D"}`,
-          WORK_STATUS[task.state] || "\u5F85\u6838",
-          task.id
-        )).join("")
-      );
-    } else if (key === "fleet") {
-      showDetail(
-        "\u53EF\u8C03\u5EA6\u673A\u5668\u4EBA \xB7 \u8C03\u5EA6\u72B6\u6001",
-        `\u53EF\u7ACB\u5373\u8C03\u5EA6 ${fleet.ready} \u53F0\u3002\u4EC5\u7EDF\u8BA1\u5728\u7EBF\u5F85\u673A\u3001\u65E0\u4EFB\u52A1\u5360\u7528\u4E14\u5DF2\u786E\u8BA4\u53EF\u8C03\u5EA6\u7684\u673A\u5668\u4EBA\u3002`,
-        DATA.robots.map((robot) => detailRow(
-          `${robot.id} \xB7 ${robot.robotType}`,
-          `${robot.online === true ? "\u5728\u7EBF" : robot.online === false ? "\u79BB\u7EBF" : "\u672A\u4E0A\u62A5"} \xB7 ${DATA.tasks[robot.taskId]?.taskName || robot.task || "\u6682\u65E0\u4EFB\u52A1"}`,
-          ROBOT_BODY_STATE[robotState(robot)],
-          robot.id
-        )).join("")
-      );
+  var reviewHistory = [];
+  var reviewOrigin;
+  var reviewBack = document.getElementById("review-back");
+  function captureContext() {
+    return {
+      view: map.captureView(),
+      layers: structuredClone(state.mapUi),
+      selection: { ...state.lastClick },
+      mode: state.viewMode,
+      caption: document.getElementById("top-context").textContent
+    };
+  }
+  function restoreContext(context) {
+    state.mapUi = structuredClone(context.layers);
+    state.lastClick = { ...context.selection };
+    state.viewMode = context.mode;
+    syncMapToolbarState();
+    document.getElementById("top-context").textContent = context.caption;
+    updateMapLayers();
+    map.restoreView(context.view);
+  }
+  var activeVideoStop = null;
+  var bizToastTimer = null;
+  function stopActiveVideo() {
+    if (activeVideoStop) {
+      activeVideoStop();
+      activeVideoStop = null;
     }
-  };
+  }
+  function handleBizJump(rawPayload) {
+    let info;
+    try {
+      info = JSON.parse(rawPayload);
+    } catch {
+      return;
+    }
+    const toast = document.getElementById("biz-jump-toast");
+    if (!toast) return;
+    const qs2 = new URLSearchParams(info.params || {}).toString();
+    const fullUrl = `${info.targetPath || "/"}${qs2 ? "?" + qs2 : ""}`;
+    const paramPairs = Object.entries(info.params || {}).map(([k, v]) => `<code>${k}=${v}</code>`).join(" ");
+    toast.innerHTML = `
+      <div class="bjt-head">
+        <strong>\u4E1A\u52A1\u7CFB\u7EDF\u8DF3\u8F6C \xB7 ${info.system || info.label}</strong>
+        <button type="button" class="bjt-close" aria-label="\u5173\u95ED\u63D0\u793A">\xD7</button>
+      </div>
+      <div class="bjt-body">
+        <p>\u76EE\u6807\u64CD\u4F5C\uFF1A<b>${info.label}</b>\u3000\xB7\u3000\u76EE\u6807\u8DEF\u5F84\uFF1A<code>${fullUrl}</code></p>
+        ${paramPairs ? `<p class="bjt-params">\u643A\u5E26\u53C2\u6570\uFF1A${paramPairs}</p>` : ""}
+        <p class="bjt-note">\u5F53\u524D\u4E3A\u79BB\u7EBF\uFF0F\u6F14\u793A\u73AF\u5883\uFF0C\u771F\u5B9E\u4E1A\u52A1\u7CFB\u7EDF\u57DF\u540D\u4E0E\u7EDF\u4E00\u767B\u5F55\u5C1A\u672A\u63A5\u901A\uFF1B\u5DF2\u4FDD\u7559\u5927\u5C4F\u5F53\u524D\u89C6\u56FE\uFF0C\u4E0D\u81EA\u52A8\u4FEE\u6539\u6216\u95ED\u73AF\u4E8B\u4EF6\u72B6\u6001\u3002</p>
+      </div>`;
+    toast.hidden = false;
+    toast.querySelector(".bjt-close").onclick = () => {
+      toast.hidden = true;
+    };
+    if (bizToastTimer) clearTimeout(bizToastTimer);
+    bizToastTimer = setTimeout(() => {
+      toast.hidden = true;
+    }, 6500);
+  }
+  function initVideoPlayer(shell, alertItem) {
+    stopActiveVideo();
+    const vid = alertItem?.video;
+    if (!shell || !vid || vid.status !== "ready") return;
+    const canvas = shell.querySelector(".rv-video-canvas");
+    const ctx = canvas?.getContext("2d");
+    if (!ctx) return;
+    const duration = vid.duration || 30;
+    let currentTime = vid.eventOffset ?? 12;
+    let playing = false;
+    let muted = true;
+    let rafId = 0;
+    let lastTick = 0;
+    let activeChannel = vid.channels?.[0] || { id: "optical", label: "\u53EF\u89C1\u5149\u5F55\u50CF", src: alertItem.bgImg };
+    let audioCtx = null, osc = null, gain = null;
+    const imgCache = /* @__PURE__ */ new Map();
+    const loadImg = (src) => {
+      if (!src) return null;
+      if (imgCache.has(src)) return imgCache.get(src);
+      const im2 = new Image();
+      im2.onload = () => drawFrame();
+      im2.src = src;
+      imgCache.set(src, im2);
+      return im2;
+    };
+    loadImg(activeChannel.src);
+    const timeEl = shell.querySelector("[data-v-time]");
+    const progEl = shell.querySelector("[data-v-prog]");
+    const playBtns = [...shell.querySelectorAll("[data-v-play]")];
+    const bigPlay = shell.querySelector(".rv-video-bigplay");
+    const muteBtn = shell.querySelector("[data-v-mute]");
+    const scrub = shell.querySelector("[data-v-scrub]");
+    const fmt = (s29) => `00:${String(Math.floor(Math.max(0, Math.min(duration, s29)))).padStart(2, "0")}`;
+    const syncAudio = () => {
+      if (!vid.hasAudio) return;
+      if (playing && !muted) {
+        try {
+          if (!audioCtx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AC();
+            osc = audioCtx.createOscillator();
+            gain = audioCtx.createGain();
+            osc.type = "triangle";
+            osc.frequency.value = vid.audioFreq || 800;
+            gain.gain.value = 0.03;
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+          }
+          if (audioCtx.state === "suspended") audioCtx.resume();
+          if (gain) gain.gain.setTargetAtTime(0.03, audioCtx.currentTime, 0.05);
+        } catch {
+        }
+      } else if (gain && audioCtx) {
+        gain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.04);
+      }
+    };
+    const drawFrame = () => {
+      const W = canvas.width, H = canvas.height;
+      ctx.fillStyle = "#07111d";
+      ctx.fillRect(0, 0, W, H);
+      const im2 = loadImg(activeChannel.src);
+      const phase = currentTime / duration;
+      if (im2 && im2.complete && im2.naturalWidth > 0) {
+        const zoom = 1.06 + Math.sin(phase * Math.PI) * 0.05;
+        const dw = W * zoom, dh = H * zoom;
+        const dx2 = (W - dw) * (0.45 + Math.sin(phase * Math.PI * 2) * 0.12);
+        const dy2 = (H - dh) * (0.48 + Math.cos(phase * Math.PI) * 0.06);
+        ctx.drawImage(im2, dx2, dy2, dw, dh);
+      } else {
+        ctx.fillStyle = "#13263a";
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#9cc4dc";
+        ctx.font = "15px sans-serif";
+        ctx.fillText("\u4E8B\u4EF6\u753B\u9762\u52A0\u8F7D\u4E2D\u2026", 24, H / 2);
+      }
+      ctx.fillStyle = "rgba(4,12,22,0.22)";
+      ctx.fillRect(0, 0, W, 34);
+      ctx.fillRect(0, H - 30, W, 30);
+      const ov2 = vid.overlay;
+      const nearEvent = Math.abs(currentTime - (vid.eventOffset ?? 12)) <= 8;
+      if (ov2 && nearEvent) {
+        const [bx2, by2, bw, bh] = ov2.box || [0.35, 0.32, 0.28, 0.26];
+        const x = bx2 * W, y = by2 * H, w = bw * W, h = bh * H;
+        const color = ov2.type === "acoustic" || alertItem.level === "danger" ? "#ff6b6b" : "#fbbf24";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash(ov2.type === "acoustic" ? [6, 4] : []);
+        ctx.strokeRect(x, y, w, h);
+        ctx.setLineDash([]);
+        ctx.fillStyle = "rgba(8,18,30,0.82)";
+        ctx.fillRect(x, Math.max(36, y - 24), Math.min(W - x - 8, 255), 22);
+        ctx.fillStyle = color;
+        ctx.font = "600 12px sans-serif";
+        ctx.fillText(ov2.label || alertItem.defect, x + 6, Math.max(51, y - 9));
+      }
+      const startMatch = (vid.coverage || "").match(/(\d{2}):(\d{2}):(\d{2})/);
+      const startTotalSec = startMatch ? Number(startMatch[1]) * 3600 + Number(startMatch[2]) * 60 + Number(startMatch[3]) : Number(alertItem.time.slice(0, 2)) * 3600 + Number(alertItem.time.slice(3, 5)) * 60;
+      const curSec = startTotalSec + Math.floor(currentTime);
+      const hh2 = String(Math.floor(curSec / 3600) % 24).padStart(2, "0");
+      const mm2 = String(Math.floor(curSec % 3600 / 60)).padStart(2, "0");
+      const ss2 = String(curSec % 60).padStart(2, "0");
+      ctx.fillStyle = "#e5f3ff";
+      ctx.font = "12px monospace";
+      ctx.fillText(`${DATA.snapshot.date}  ${hh2}:${mm2}:${ss2}  |  ${vid.camera}`, 14, 21);
+      ctx.fillStyle = playing ? "#4ade80" : "#fbbf24";
+      ctx.fillText(playing ? "\u25CF PLAY" : "\u275A\u275A PAUSED", W - 88, 21);
+      if (timeEl) timeEl.textContent = `${fmt(currentTime)} / ${fmt(duration)}`;
+      if (progEl) progEl.style.width = `${(currentTime / duration * 100).toFixed(2)}%`;
+    };
+    const tick = (ts2) => {
+      if (!playing) return;
+      if (!lastTick) lastTick = ts2;
+      const dt = (ts2 - lastTick) / 1e3;
+      lastTick = ts2;
+      currentTime += dt;
+      if (currentTime >= duration) currentTime = 0;
+      drawFrame();
+      rafId = requestAnimationFrame(tick);
+    };
+    const togglePlay = () => {
+      playing = !playing;
+      lastTick = 0;
+      playBtns.forEach((b) => {
+        b.textContent = playing ? "\u275A\u275A" : "\u25B6";
+      });
+      if (bigPlay) bigPlay.hidden = playing;
+      syncAudio();
+      if (playing) rafId = requestAnimationFrame(tick);
+      else {
+        cancelAnimationFrame(rafId);
+        drawFrame();
+      }
+    };
+    playBtns.forEach((b) => {
+      b.onclick = togglePlay;
+    });
+    if (muteBtn) {
+      muteBtn.onclick = () => {
+        muted = !muted;
+        muteBtn.setAttribute("aria-pressed", String(muted));
+        muteBtn.textContent = muted ? vid.hasAudio ? "\u{1F507} \u5F00\u542F\u62FE\u97F3" : "\u{1F507}" : vid.hasAudio ? "\u{1F50A} \u62FE\u97F3\u4E2D" : "\u{1F50A}";
+        syncAudio();
+      };
+    }
+    if (scrub) {
+      scrub.onclick = (e) => {
+        const rect = scrub.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        currentTime = ratio * duration;
+        drawFrame();
+      };
+    }
+    shell.querySelectorAll("[data-v-ch]").forEach((btn) => {
+      btn.onclick = () => {
+        const found = vid.channels?.find((c) => c.id === btn.dataset.vCh);
+        if (!found) return;
+        activeChannel = found;
+        shell.querySelectorAll("[data-v-ch]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        loadImg(activeChannel.src);
+        drawFrame();
+      };
+    });
+    const toggleFull = () => shell.classList.toggle("is-fullscreen");
+    detailBody.querySelectorAll("[data-v-full]").forEach((btn) => {
+      btn.onclick = toggleFull;
+    });
+    shell._videoControl = {
+      togglePlay,
+      seekBy: (delta) => {
+        currentTime = Math.max(0, Math.min(duration, currentTime + delta));
+        drawFrame();
+      },
+      exitFull: () => {
+        if (shell.classList.contains("is-fullscreen")) {
+          shell.classList.remove("is-fullscreen");
+          return true;
+        }
+        return false;
+      }
+    };
+    drawFrame();
+    activeVideoStop = () => {
+      playing = false;
+      cancelAnimationFrame(rafId);
+      if (osc) {
+        try {
+          osc.stop();
+        } catch {
+        }
+        osc = null;
+      }
+      if (audioCtx) {
+        try {
+          audioCtx.close();
+        } catch {
+        }
+        audioCtx = null;
+      }
+    };
+  }
+  function renderReview(entry, result, restore) {
+    stopActiveVideo();
+    closeMapPopup();
+    const f = result.target && siteFeatures().find((f2) => f2.id === result.target);
+    if (restore) restoreContext(entry.context);
+    else if (f && projectSite(f.coords, false)) {
+      revealFeature(f);
+      state.lastClick = { type: f.kind, id: f.id };
+      state.viewMode = "focus";
+      document.getElementById("top-context").textContent = f.name || f.id;
+      updateMapLayers();
+      if (f.kind === "route") map.focusRoute(f);
+      else map.focus(f.coords);
+    }
+    entry.title = result.title;
+    const modalKind = result.kind || (entry.side ? "inspector" : "report");
+    detailClose.setAttribute("aria-label", "\u5173\u95ED\u8BE6\u60C5");
+    showDetail(result.title, result.desc, result.html, modalKind);
+    const isModal = modalKind !== "inspector";
+    detailOverlay.setAttribute("aria-modal", String(isModal));
+    document.getElementById("app").inert = isModal;
+    reviewBack.hidden = reviewHistory.length < 2;
+    reviewBack.textContent = "\u2039 \u8FD4\u56DE" + (reviewHistory.at(-2)?.title || "");
+    const videoShell = detailBody.querySelector("[data-video-player]");
+    if (videoShell) {
+      const alertItem = DATA.alerts.find((a) => a.id === videoShell.dataset.videoPlayer);
+      initVideoPlayer(videoShell, alertItem);
+    }
+    const retryBtn = detailBody.querySelector("[data-v-retry]");
+    if (retryBtn) {
+      retryBtn.onclick = () => {
+        retryBtn.textContent = "\u79BB\u7EBF\uFF0F\u6F14\u793A\u73AF\u5883\u65E0\u6CD5\u53D1\u8D77\u62C9\u53D6\u8BF7\u6C42\uFF08\u8BC1\u636E\u7F3A\u53E3\u672A\u6539\u53D8\uFF09";
+        retryBtn.disabled = true;
+      };
+    }
+    detailBody.scrollTop = entry.scroll || 0;
+    if (restore && entry.focusPath) {
+      const target = [...detailBody.querySelectorAll("[data-review]")].find((b) => b.dataset.review === entry.focusPath);
+      target?.focus({ preventScroll: true });
+    }
+  }
+  function canonicalReviewKey(path) {
+    const [view, id2] = path.split("/");
+    if (view === "item" && id2) {
+      const plan = DATA.patrolSchedules.find((p) => p.id === id2 || p.taskId === id2);
+      if (plan) return "plan:" + plan.id;
+      return "item:" + id2;
+    }
+    return view + ":" + (id2 || "all");
+  }
+  function navigateReview(path) {
+    const result = reviewScreen(path, DATA, siteFeatures());
+    if (!result) return false;
+    const current = reviewHistory.at(-1);
+    if (current) {
+      current.scroll = detailBody.scrollTop;
+      current.focusPath = document.activeElement?.dataset.review;
+      current.context = captureContext();
+    } else {
+      reviewOrigin = { context: captureContext(), focus: document.activeElement, tray: state.trayOpen };
+      if (state.trayOpen) toggleAlerts(false);
+    }
+    const index = reviewHistory.findIndex((entry2) => entry2.path === path);
+    if (index >= 0) reviewHistory.splice(index);
+    else if (current && (current.path.split("/")[0] === path.split("/")[0] && ["quality", "plans", "guards", "fleet", "alerts", "checks"].includes(path.split("/")[0]) && (!["alerts", "checks"].includes(path.split("/")[0]) || path.split("/")[1] === current.path.split("/")[1]) || ["item", "check"].includes(path.split("/")[0]) && canonicalReviewKey(current.path) === canonicalReviewKey(path))) {
+      reviewHistory.pop();
+    }
+    const entry = { path, side: result.kind === "inspector", kind: result.kind };
+    reviewHistory.push(entry);
+    renderReview(entry, result, false);
+    return true;
+  }
+  function finishReview() {
+    stopActiveVideo();
+    closeDetail();
+    reviewHistory.length = 0;
+    reviewBack.hidden = true;
+    if (!reviewOrigin) return;
+    restoreContext(reviewOrigin.context);
+    if (reviewOrigin.tray) toggleAlerts(true);
+    const focus = reviewOrigin.focus;
+    if (focus?.isConnected) focus.focus({ preventScroll: true });
+    else if (focus?.dataset.featureId) document.querySelector('[data-feature-id="' + CSS.escape(focus.dataset.featureId) + '"]')?.focus({ preventScroll: true });
+    reviewOrigin = null;
+  }
+  function goReviewBack() {
+    if (reviewHistory.length < 2) return finishReview();
+    reviewHistory.pop();
+    const entry = reviewHistory.at(-1);
+    renderReview(entry, reviewScreen(entry.path, DATA, siteFeatures()), true);
+  }
+  reviewBack.onclick = goReviewBack;
+  var showMetricDetail = (key) => navigateReview({
+    quality: "quality/task",
+    gaps: "checks/all/gaps",
+    patrols: "plans/all",
+    guards: "guards/all",
+    fleet: "fleet/online",
+    alerts: "alerts/all",
+    critical: "alerts/all/danger"
+  }[key] || key);
+  document.addEventListener("click", (event) => {
+    const biz = event.target.closest("[data-biz-jump]");
+    if (biz) {
+      handleBizJump(biz.dataset.bizJump);
+      return;
+    }
+    const loc = event.target.closest("[data-map-locate]");
+    if (loc) {
+      const f = siteFeatures().find((x) => x.id === loc.dataset.mapLocate);
+      if (f && projectSite(f.coords, false)) {
+        revealFeature(f);
+        state.lastClick = { type: f.kind, id: f.id };
+        state.viewMode = "focus";
+        document.getElementById("top-context").textContent = f.name || f.id;
+        updateMapLayers();
+        if (f.kind === "route") map.focusRoute(f);
+        else map.focus(f.coords);
+        if (detailOverlay.dataset.kind !== "inspector") {
+          stopActiveVideo();
+          closeDetail();
+          reviewHistory.length = 0;
+          reviewBack.hidden = true;
+          reviewOrigin = null;
+        }
+      }
+      return;
+    }
+    const target = event.target.closest("[data-review]");
+    if (target) navigateReview(target.dataset.review);
+    if (event.target.closest("[data-carousel]")) {
+      finishReview();
+      toggleAlerts(true);
+    }
+  });
   document.getElementById("app").addEventListener("click", (event) => {
     const button = event.target.closest("[data-detail], .side-alert[data-alert]");
     if (button?.dataset.detail) showMetricDetail(button.dataset.detail);
@@ -18627,9 +20827,9 @@ void main() {
       locateFeature(button.dataset.locate);
     }
   });
-  detailClose.onclick = closeDetail;
+  detailClose.onclick = () => reviewHistory.at(-1)?.path.startsWith("media/") ? goReviewBack() : finishReview();
   detailOverlay.onclick = (event) => {
-    if (event.target === detailOverlay) closeDetail();
+    if (event.target === detailOverlay) finishReview();
   };
   var showAlertDetailOnly = (alertId) => {
     const alt = DATA.alerts.find((a) => a.id === alertId);
@@ -18729,18 +20929,21 @@ void main() {
   });
   var renderRobotStatus = ({ fleet }) => {
     const robots = DATA.robots;
+    const types = [...new Set(robots.map((r) => r.robotType))];
+    const typeNote = types.length > 1 ? types.map((t) => t + " " + robots.filter((r) => r.robotType === t).length).join(" \xB7 ") : "";
+    document.querySelector(".schedule-heading").lastChild.textContent = (typeNote ? typeNote + "\u3000" : "") + "\u8FD1\u671F\u65E5\u7A0B \xB7 " + DATA.snapshot.time;
     const distance = (read) => robots.length && robots.every((robot) => Number.isFinite(read(robot))) ? robots.reduce((sum, robot) => sum + read(robot), 0).toLocaleString("en-US") + " km" : "\u2014";
     document.getElementById("fleet-total").innerHTML = `
-      <span>\u5728\u7EBF <b>${fleet.online} / ${robots.length}</b></span>
-      <span>\u6267\u884C\u4E2D <b>${fleet.executing}</b></span>
-      <span>\u53EF\u8C03\u5EA6 <b>${fleet.ready}</b> \u203A</span>`;
+      <button data-review="fleet/online">\u5728\u7EBF <b>${fleet.online} / ${robots.length}</b></button>
+      <button data-review="fleet/executing">\u6267\u884C\u4E2D <b>${fleet.executing}</b></button>
+      <button data-review="fleet/ready">\u53EF\u8C03\u5EA6 <b>${fleet.ready}</b></button>`;
     document.getElementById("robot-stats").innerHTML = `
         <span>\u4ECA\u65E5\u91CC\u7A0B <b>${distance((r) => r.dayKm)}</b></span>
         <span>\u7D2F\u8BA1 <b>${distance((r) => ROBOT_MILEAGE_KM[r.id])}</b></span>`;
   };
   var renderGuardCalendar = () => {
     const schedule = nearbySchedule(DATA.snapshot.time, [
-      ...DATA.patrolSchedules.map((p) => ({ ...p, kind: "patrol", label: "\u5DE1\u68C0", target: p.taskId })),
+      ...DATA.patrolSchedules.map((p) => ({ ...p, kind: "patrol", label: "\u5DE1\u68C0", target: p.taskId || p.id })),
       ...DATA.workTickets.filter((w) => w.scheduled).map((w) => ({
         ...w,
         kind: "guard",
@@ -18756,13 +20959,13 @@ void main() {
       return;
     }
     const { now, first, last, entries } = schedule;
-    const percent = (minutes) => (minutes - first) / (last - first) * 100;
+    const percent2 = (minutes) => (minutes - first) / (last - first) * 100;
     const ticks = [];
     for (let time = first; time <= last; time += 60) {
-      ticks.push(`<span style="left:${percent(time)}%">${pad2(time / 60)} \u65F6</span>`);
+      ticks.push(`<span style="left:${percent2(time)}%">${pad2(time / 60)} \u65F6</span>`);
     }
     host.innerHTML = `
-      <div class="gc-axis"><span>\u8F66\u53F7</span><div class="gc-ticks">${ticks.join("")}</div></div>
+      <div class="gc-axis"><span aria-hidden="true"></span><div class="gc-ticks">${ticks.join("")}</div></div>
       <div class="gc-rows">${DATA.robots.map((robot) => {
       const charge = batteryPercent(robot.battery);
       const status = ROBOT_BODY_STATE[robotState(robot)];
@@ -18770,17 +20973,17 @@ void main() {
       const events = groupRobotSchedule(entries, robot.id);
       const blocks = events.map((entry) => {
         const label = `${robot.id} \xB7 ${entry.window} \xB7 ${entry.shared ? "\u8DDF\u968F\u5DE1\u68C0\u770B\u62A4" : entry.label} \xB7 ${entry.name}`;
-        const width = percent(entry.end) - percent(entry.start);
+        const width = percent2(entry.end) - percent2(entry.start);
         const active = entry.start <= now && now < entry.end;
         const shortLabel = entry.kind === "guard" ? "\u62A4" : entry.label[0];
-        const action = entry.target ? `data-feature-id="${entry.target}"` : 'data-detail="patrols"';
+        const action = entry.kind === "charge" ? `data-review="charge/${DATA.chargingSchedules.findIndex((c) => c.robotId === entry.robotId && c.window === entry.window && c.dockId === entry.dockId)}"` : entry.target ? `data-feature-id="${entry.target}"` : 'data-detail="patrols"';
         const insets = entry.guards.map((guard) => {
           const description = `${robot.id} \xB7 ${guard.window} \xB7 \u8DDF\u968F\u5DE1\u68C0\u770B\u62A4 \xB7 ${guard.name}`;
           const current = guard.start <= now && now < guard.end;
           return `<button class="gc-inset" data-feature-id="${guard.target}" aria-current="${current ? "time" : "false"}"
                     title="${description}" aria-label="${description}">\u770B\u62A4</button>`;
         }).join("");
-        return `<div class="gc-block${insets ? " has-guard" : ""}" style="left:${percent(entry.start)}%;width:${width}%">
+        return `<div class="gc-block${insets ? " has-guard" : ""}" style="left:${percent2(entry.start)}%;width:${width}%">
                 <button class="gc-task gc-${entry.kind}" aria-current="${active ? "time" : "false"}" ${action} title="${label}" aria-label="${label}">
                     ${width < 8 ? "" : width < 13 ? shortLabel : entry.label}</button>
                 ${insets ? `<span class="gc-insets" role="group" aria-label="\u968F\u884C\u4EFB\u52A1">${insets}</span>` : ""}
@@ -18793,7 +20996,7 @@ void main() {
           <div class="gc-track">${blocks.join("") || "<span>\u6682\u65E0\u6392\u671F</span>"}</div>
         </div>`;
     }).join("")}
-        <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${percent(now)}%" title="\u5FEB\u7167 ${DATA.snapshot.time}"></i></div>
+        <div class="gc-grid" aria-hidden="true">${ticks.join("")}<i class="gc-now" style="left:${percent2(now)}%" title="\u5FEB\u7167 ${DATA.snapshot.time}"></i></div>
       </div>`;
   };
   var renderQuality = (quality) => {
@@ -18810,7 +21013,7 @@ void main() {
                 stroke-dasharray="${share} 100" stroke-dashoffset="-${offset}"/>`);
         offset += share;
       }
-      labels.push(`<span class="quality-${key}">${label}<b>${count}</b></span>`);
+      labels.push(`<span class="quality-${key}"><button data-review="checks/all/${key}">${label}<b>${count}</b></button></span>`);
     }
     document.getElementById("inspection-summary").innerHTML = `
       <button class="quality-ring" data-detail="quality" title="\u67E5\u770B\u5230\u671F\u68C0\u67E5\u9879">
@@ -18830,17 +21033,19 @@ void main() {
     const pending = schedules.filter((p) => p.state === "pending");
     const completed = schedules.filter((p) => p.state === "completed");
     const unassigned = pending.filter((p) => !p.robotId).length;
-    document.getElementById("patrol-totals").textContent = `\u5F53\u65E5 ${schedules.length} \u9879${unassigned ? ` \xB7 \u5F85\u5206\u914D ${unassigned}` : ""} \u203A`;
+    document.getElementById("patrol-totals").innerHTML = `<button data-review="plans/all">\u5F53\u65E5 ${schedules.length} \u9879</button> \xB7 <button data-review="plans/unassigned">\u5F85\u5206\u914D ${unassigned} \u203A</button>`;
     document.getElementById("patrol-status").innerHTML = `
-      <span>\u6267\u884C\u4E2D <b>${running.length}</b></span><span>\u5F85\u6267\u884C <b>${pending.length}</b></span><span>\u5DF2\u5B8C\u6210 <b>${completed.length}</b></span>`;
+      <button data-review="plans/running">\u6267\u884C\u4E2D <b>${running.length}</b></button><button data-review="plans/pending">\u5F85\u6267\u884C <b>${pending.length}</b></button><button data-review="plans/completed">\u5DF2\u5B8C\u6210 <b>${completed.length}</b></button>`;
     const routes = [...running, ...completed].filter((p) => DATA.tasks[p.taskId]);
     document.getElementById("patrol-cols").innerHTML = routes.map((p) => {
       const points = DATA.taskHierarchy[p.taskId]?.inspectionPoints || [];
       const progress = DATA.tasks[p.taskId]?.prog;
       const reached = points.filter((point) => point.reached).length;
+      const taskGaps = quality.due.filter((c) => c.scheduleId === p.id && ["missed", "blocked", "unknown"].includes(c.outcome)).length;
       const value = progress ? `${reached} / ${points.length} \u70B9` : "\u8FDB\u5EA6\u5F85\u6838";
-      return `<button class="pd-row" data-state="${p.state}" data-feature-id="${p.taskId}" data-patrol-task="${p.taskId}" title="${p.name} \xB7 \u5DF2\u5230 ${value}">
-            <span class="pd-type">${p.type}</span><strong>${p.name}</strong><span class="pd-count">${p.state === "completed" ? "\u5DF2\u5B8C\u6210" : value}</span>
+      const statusText = p.state === "completed" ? taskGaps ? `\u5DF2\u5B8C\u6210 \xB7 ${taskGaps} \u9879\u7F3A\u53E3` : "\u5DF2\u5B8C\u6210" : value;
+      return `<button class="pd-row" data-state="${p.state}" data-feature-id="${p.taskId}" data-patrol-task="${p.taskId}" title="${p.name} \xB7 \u5DF2\u5230 ${value}${taskGaps ? ` \xB7 ${taskGaps} \u9879\u68C0\u67E5\u7F3A\u53E3` : ""}">
+            <span class="pd-type">${p.type}</span><strong>${p.name}</strong><span class="pd-count${taskGaps && p.state === "completed" ? " has-gap" : ""}">${statusText}</span>
             <span class="pd-progress"><i style="width:${progress || "0%"}"></i></span>
         </button>`;
     }).join("") || '<div class="empty-message">\u6682\u65E0\u5DE1\u68C0\u8DEF\u7EBF</div>';
@@ -18848,18 +21053,25 @@ void main() {
   var renderGuardTasks = ({ guards }) => {
     const tickets = DATA.workTickets;
     const active = tickets.find((t) => t.state === "paused") || tickets.find((t) => t.state === "guarding");
-    document.getElementById("guard-total").textContent = `${guards.permits} \u5F20\u7968 \xB7 ${guards.executions} \u6B21\u6267\u884C \u203A`;
+    document.getElementById("guard-total").innerHTML = `<button data-review="guards/all">${guards.permits} \u5F20\u7968</button> \xB7 <button data-review="guards/executions">${guards.executions} \u6B21\u6267\u884C \u203A</button>`;
     const states = { ...WORK_STATUS, unknown: "\u5F85\u6838" };
-    document.getElementById("guard-summary").innerHTML = Object.entries(states).filter(([key]) => guards[key] || ["guarding", "pending", "completed"].includes(key)).map(([key, label]) => `<button data-detail="guards" class="guard-${key}">${label}<b>${guards[key]}</b></button>`).join("");
+    document.getElementById("guard-summary").innerHTML = Object.entries(states).filter(([key]) => guards[key] || ["guarding", "pending", "completed"].includes(key)).map(([key, label]) => `<button data-review="guards/${key}" class="guard-${key}">${label}<b>${guards[key]}</b></button>`).join("");
     const host = document.getElementById("guard-active");
+    host.closest(".cmd-guard").classList.toggle("is-empty", tickets.length === 0);
+    if (!tickets.length) {
+      host.textContent = "\u4ECA\u65E5\u65E0\u770B\u62A4\u4EFB\u52A1";
+      return;
+    }
     if (!active) {
-      host.innerHTML = '<div class="empty-message">\u5F53\u524D\u6CA1\u6709\u8FDB\u884C\u4E2D\u7684\u770B\u62A4</div>';
+      const next = tickets.filter((w) => w.state === "pending").sort((a, b) => (a.window || "").localeCompare(b.window || ""))[0];
+      host.innerHTML = next ? `<button class="detail-link" data-feature-id="${next.id}">\u4E0B\u4E00\u9879\u3000${next.name} \xB7 ${next.window}</button>` : "\u5F53\u65E5\u770B\u62A4\u5DF2\u7ED3\u675F";
       return;
     }
     const execution = active.executions?.at(-1);
     const method = active.method === "daily" ? `\u8DDF\u968F ${active.linkedTaskId || "\u5F85\u5173\u8054\u5DE1\u68C0"}` : "\u6307\u5B9A\u770B\u62A4";
+    const levelTag = active.workLevel ? `<em class="guard-level">${active.workLevel}</em>` : "";
     host.innerHTML = `<button data-feature-id="${active.id}" class="guard-job guard-${active.state}">
-      <span><strong>${active.name}</strong>${active.areaName}<b>${active.state === "guarding" ? "\u6B63\u5728\u770B\u62A4" : WORK_STATUS[active.state]} \u203A</b></span>
+      <span><strong>${active.name}</strong>${levelTag}${active.areaName}<b>${active.state === "guarding" ? "\u6B63\u5728\u770B\u62A4" : WORK_STATUS[active.state]} \u203A</b></span>
       <span>${active.robotId || "\u5F85\u5206\u914D"} \xB7 ${method}<time>${active.window || "\u672A\u6392\u671F"}</time></span>
       <span class="guard-record">${execution?.verification || "\u5F85\u6838\u9A8C"}<i></i>${execution?.evidence || "\u6682\u65E0\u7559\u8BC1"}</span>
     </button>`;
@@ -18953,7 +21165,7 @@ void main() {
     state.trayOpen = open;
     alertTray.hidden = !open;
     alertToggle.setAttribute("aria-expanded", String(open));
-    alertToggle.setAttribute("aria-label", open ? "\u6536\u8D77\u5168\u90E8\u544A\u8B66" : "\u5C55\u5F00\u5168\u90E8\u544A\u8B66");
+    alertToggle.setAttribute("aria-label", "\u67E5\u770B\u5168\u90E8\u544A\u8B66");
     state.alertCarouselHover = false;
     if (open) {
       openPopover();
@@ -18964,29 +21176,61 @@ void main() {
   }
   alertToggle.onclick = () => toggleAlerts(!state.trayOpen);
   document.getElementById("close-tray").onclick = () => toggleAlerts(false);
+  var trayTabs = document.getElementById("tray-tabs");
+  if (trayTabs) {
+    trayTabs.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-tray-filter]");
+      if (!btn) return;
+      state.trayFilter = btn.dataset.trayFilter;
+      state.alertCarouselPage = 0;
+      trayTabs.querySelectorAll("[data-tray-filter]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      renderAlertBubble(getMetrics());
+    });
+  }
   var alertRow = (alert) => {
     const critical = alert.level === "danger";
+    const isWarnType = alert.eventType === "warning";
+    const typeLabel = isWarnType ? "\u9884\u8B66" : "\u544A\u8B66";
+    const isRealVid = alert.video?.status === "ready" && !alert.video?.demo;
+    const isDemoVid = alert.video?.status === "ready" && alert.video?.demo;
+    const vidLabel = isRealVid ? "\u{1F3A5} \u5B9E\u5F55" : isDemoVid ? "\u{1F3AC} \u6F14\u793A" : alert.video?.status === "missing" ? "\u7F3A\u89C6\u9891" : "\u65E0\u89C6\u9891";
     return `
-      <button type="button" class="side-alert is-${alert.level}${state.currentAlertId === alert.id ? " selected" : ""}" data-alert="${alert.id}" title="${alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"} \xB7 ${alert.state || "\u72B6\u6001\u5F85\u6838"}">
-        <span class="sa-top"><span class="sa-level">${ALARM_LEVEL_LABEL[alert.level] || "\u5F85\u6838"}</span><strong>${alert.defect}</strong><time>${alert.time}</time></span>
-        ${critical ? `<span class="sa-meta"><span>${alertSource(alert)} \xB7 ${alert.loc || alert.device} \xB7 ${alert.owner || "\u5F85\u5206\u6D3E"}</span><b>${alert.state || "\u72B6\u6001\u5F85\u6838"}</b></span>
-        <span class="sa-next">${alert.next || "\u5F85\u660E\u786E\u4E0B\u4E00\u6B65"}</span>` : `<span class="sa-source">${alertSource(alert)} \xB7 ${alert.loc || alert.device}</span>`}
+      <button type="button" class="side-alert is-${alert.level}${isWarnType ? " is-warning-type" : ""}${state.currentAlertId === alert.id ? " selected" : ""}" data-alert="${alert.id}" title="${typeLabel} \xB7 ${alert.device} \xB7 ${alert.state || "\u72B6\u6001\u5F85\u6838"}">
+        <span class="sa-top">
+          <span class="sa-type${isWarnType ? " is-warn-type" : ""}">${typeLabel}</span>
+          <span class="sa-level">${ALARM_LEVEL_LABEL[alert.level] || "\u5F85\u6838"}</span>
+          <strong>${alert.defect}</strong>
+          <time>${alert.time}</time>
+        </span>
+        <span class="sa-meta">
+          <span>${alertSource(alert)} \xB7 ${alert.loc || alert.device}</span>
+          <span class="sa-badges">
+            <i class="sa-vid${isRealVid ? " has-vid" : isDemoVid ? " is-demo" : ""}">${vidLabel}</i>
+            <b>${alert.state || "\u72B6\u6001\u5F85\u6838"}</b>
+          </span>
+        </span>
+        ${critical ? `<span class="sa-next">${alert.criteria?.measuredText || alert.eviResult}</span>` : ""}
       </button>`;
   };
   var renderAlertBubble = ({ alerts }) => {
     const listEl = document.getElementById("side-inspect-list");
     const pager = document.getElementById("side-inspect-pager");
     const pinned = document.getElementById("critical-alerts");
-    const { critical, others, open } = alerts;
+    const { alarms = [], warnings = [], open } = alerts;
+    const filtered = state.trayFilter === "alarm" ? alarms : state.trayFilter === "warning" ? warnings : open;
+    const critical = filtered.filter((a) => a.level === "danger");
+    const others = filtered.filter((a) => a.level !== "danger");
     const lead = document.getElementById("alert-lead");
     const first = open[0];
     lead.disabled = !first;
     lead.dataset.alert = first?.id || "";
     lead.dataset.level = first?.level || "empty";
-    lead.innerHTML = first ? `<span>${critical.length ? `\u4E25\u91CD ${critical.length} \u8D77` : ALARM_LEVEL_LABEL[first.level]}</span>
-        <strong>${first.defect}</strong><time>${first.time}</time>` : "\u6682\u65E0\u672A\u95ED\u73AF\u544A\u8B66";
-    alertToggle.innerHTML = `\u5168\u90E8\u544A\u8B66 <b>${open.length}</b><i></i>`;
-    document.getElementById("side-inspect-summary").textContent = `\u4E25\u91CD ${critical.length} \xB7 \u672A\u95ED\u73AF ${open.length} \u203A`;
+    const leadType = first?.eventType === "warning" ? "\u9884\u8B66" : "\u544A\u8B66";
+    lead.innerHTML = first ? `<span>${alerts.critical.length ? `\u4E25\u91CD\u544A\u8B66 ${alerts.critical.length}` : leadType + " \xB7 " + ALARM_LEVEL_LABEL[first.level]}</span>
+        <strong>${first.defect}</strong><time>${first.time}</time>` : "\u6682\u65E0\u672A\u95ED\u73AF\u544A\u8B66\u4E0E\u9884\u8B66";
+    const warnText = warnings.length ? `\u9884\u8B66 <b>${warnings.length}</b>` : "\u9884\u8B66 <b>0</b>";
+    alertToggle.innerHTML = `\u544A\u8B66 <b>${alarms.length}</b> \xB7 ${warnText}<i></i>`;
+    document.getElementById("side-inspect-summary").textContent = `\u67E5\u770B\u5168\u90E8 (${open.length}) \u203A`;
     pinned.classList.toggle("is-group", critical.length > 1);
     pinned.classList.toggle("is-compact", critical.length > 2);
     pinned.setAttribute("aria-label", `\u4E25\u91CD\u672A\u95ED\u73AF ${critical.length} \u8D77`);
@@ -18999,12 +21243,12 @@ void main() {
     for (let i = 0; i < others.length; i += ALERT_PAGE_SIZE) {
       pages.push(`<div class="alert-page">${others.slice(i, i + ALERT_PAGE_SIZE).map(alertRow).join("")}</div>`);
     }
-    listEl.innerHTML = pages.join("") || `<div class="empty-message">${critical.length ? "\u6682\u65E0\u5176\u4ED6\u544A\u8B66" : "\u6682\u65E0\u672A\u95ED\u73AF\u544A\u8B66"}</div>`;
+    listEl.innerHTML = pages.join("") || `<div class="empty-message">${critical.length ? "\u6682\u65E0\u5176\u4ED6\u4E8B\u4EF6" : "\u5F53\u524D\u7B5B\u9009\u4E0B\u6682\u65E0\u672A\u95ED\u73AF\u4E8B\u4EF6"}</div>`;
     const pageCount = getAlertPageCount();
     const selectedIndex = others.findIndex((alert) => alert.id === state.currentAlertId);
     if (selectedIndex >= 0) state.alertCarouselPage = Math.floor(selectedIndex / ALERT_PAGE_SIZE);
     state.alertCarouselPage = Math.min(state.alertCarouselPage, pageCount - 1);
-    listEl.setAttribute("aria-label", `\u5176\u4ED6\u672A\u95ED\u73AF\u544A\u8B66\uFF0C\u5171 ${others.length} \u6761\uFF0C\u6BCF\u9875 ${ALERT_PAGE_SIZE} \u6761`);
+    listEl.setAttribute("aria-label", `\u5176\u4ED6\u672A\u95ED\u73AF\u4E8B\u4EF6\uFF0C\u5171 ${others.length} \u6761\uFF0C\u6BCF\u9875 ${ALERT_PAGE_SIZE} \u6761`);
     pager.innerHTML = pageCount > 1 ? `
       <button type="button" class="sap-pause" aria-pressed="${state.alertCarouselPaused}">${state.alertCarouselPaused ? "\u7EE7\u7EED\u8F6E\u64AD" : "\u6682\u505C\u8F6E\u64AD"}</button>
       <span class="sap-controls">
@@ -19042,7 +21286,7 @@ void main() {
       const sampledAt = times.size === 1 ? [...times][0] || "\u2014" : "\u5206\u65F6\u91C7\u6837";
       return `
               <article class="ds-unit">
-                <header class="ds-unit-head"><strong>${unit.name}</strong><span>${objectCount} \u53F0\u8BBE\u5907</span><span>${sampledAt === "\u5206\u65F6\u91C7\u6837" ? sampledAt : "\u91C7\u6837 " + sampledAt}</span><span class="${unit.state === "\u8FD0\u884C" ? "is-running" : ""}">${unit.state || "\u72B6\u6001\u5F85\u6838"}</span></header>
+                <header class="ds-unit-head"><strong>${unit.name}</strong><span class="ds-inventory">${objectCount} \u53F0\u8BBE\u5907</span><span class="ds-pending">\u5F85\u6838 ${unit.comparisons.filter((item) => compareSamples(item).reason).length}</span><span>${sampledAt === "\u5206\u65F6\u91C7\u6837" ? sampledAt : "\u91C7\u6837 " + sampledAt}</span><span class="${unit.state === "\u8FD0\u884C" ? "is-running" : ""}">${unit.state || "\u72B6\u6001\u5F85\u6838"}</span></header>
                 <div class="ds-cmp-head"><span>\u7CFB\u7EDF</span><span>\u6307\u6807\u4E0E\u5355\u4F4D</span><span>\u8FDC\u7AEF</span><span>\u673A\u5668\u4EBA</span><span>\u504F\u5DEE</span></div>
                 ${unit.comparisons.map((item) => `
                   <button type="button" class="ds-cmp-row" data-unit="${unit.id}" data-system="${item.system}">
@@ -19057,7 +21301,7 @@ void main() {
       </div>
       <p class="ds-note">\u504F\u5DEE\uFF1D\u673A\u5668\u4EBA\u91C7\u96C6\u503C \u2212 \u8FDC\u7AEF\u503C\uFF0C\u767E\u5206\u6570\u4E4B\u5DEE\u7528\u767E\u5206\u70B9\u8868\u793A\u3002</p>`;
     el.querySelectorAll("[data-unit]").forEach((btn) => {
-      btn.onclick = () => showSampleDetail(btn.dataset.unit, btn.dataset.system);
+      btn.onclick = () => navigateReview("sample/" + btn.dataset.unit + "/" + btn.dataset.system);
     });
   };
   var renderCommandCenter = () => {
@@ -19170,8 +21414,10 @@ void main() {
   if (tempDispatchBtn) tempDispatchBtn.onclick = () => goDispatchCenter(state.currentRobotId || "");
   var map = createSiteMap({
     onSelect: locateFeature,
+    robotRoute: (id2) => DATA.robots.length > 10 && DATA.robots.find((r) => r.id === id2)?.taskId,
     onEmpty: () => {
-      if (state.viewMode === "focus") setFocus("all", "global");
+      if (reviewHistory.length) finishReview();
+      else if (state.viewMode === "focus") setFocus("all", "global");
     },
     onMove: () => {
       if (popupAnchor) positionPopupAtFeature(popupAnchor);
@@ -19229,7 +21475,7 @@ void main() {
       }
     });
     setInterval(() => {
-      if (document.hidden || !state.autoRotate) return;
+      if (document.hidden || !state.autoRotate || detailOverlay.style.display === "flex") return;
       map.rotateBy(3e-3);
       updateOrbitUi();
     }, 50);
@@ -19247,8 +21493,22 @@ void main() {
       button.setAttribute("aria-expanded", String(visible));
       button.title = (visible ? "\u6536\u8D77" : "\u5C55\u5F00") + (id2 === "operations" ? "\u5DE6\u680F" : "\u53F3\u680F");
       button.setAttribute("aria-label", button.title);
+      const edge = document.querySelector('[data-panel-edge="' + button.id + '"]');
+      edge.setAttribute("aria-label", button.title);
+      edge.setAttribute("aria-expanded", String(visible));
+      edge.title = button.title;
     };
   }
+  for (const edge of document.querySelectorAll("[data-panel-edge]")) {
+    edge.title = edge.getAttribute("aria-label");
+    edge.onclick = () => document.getElementById(edge.dataset.panelEdge).click();
+  }
+  var compactDevice = document.getElementById("device-compact");
+  compactDevice.onclick = () => {
+    const on2 = document.getElementById("resources").classList.toggle("compact");
+    compactDevice.textContent = on2 ? "\u5C55\u5F00\u660E\u7EC6" : "\u6536\u8D77\u660E\u7EC6";
+    compactDevice.setAttribute("aria-expanded", String(!on2));
+  };
   var workStatus = document.getElementById("work-status");
   var search = document.getElementById("map-search-popover");
   var query = document.getElementById("map-search-input");
@@ -19265,8 +21525,70 @@ void main() {
       input.checked = layers.pointAreas[input.dataset.mapPointArea];
     }
     workStatus.value = layers.workStatus;
+    syncMapLegendState(layers);
     if (state.viewMode === "global") {
       document.getElementById("top-context").textContent = toolbar.querySelector("[data-map-mode][aria-pressed=true]").title;
+    }
+  }
+  function syncMapLegendState(layers) {
+    const keyEl = document.getElementById("map-key");
+    if (!keyEl) return;
+    const states = {
+      past: layers.route && layers.routePast !== false,
+      next: layers.route && layers.routeNext !== false,
+      rail: layers.route && layers.routeRail !== false,
+      point: layers.points,
+      robot: layers.robots,
+      dock: layers.docks,
+      zone: layers.zones,
+      danger: layers.alerts && layers.alertLevels?.danger !== false,
+      warn: layers.alerts && layers.alertLevels?.warn !== false
+    };
+    let anyFiltered = false;
+    for (const btn of keyEl.querySelectorAll("[data-legend]")) {
+      const active = Boolean(states[btn.dataset.legend]);
+      btn.setAttribute("aria-pressed", String(active));
+      if (!active) anyFiltered = true;
+    }
+    const visEl = document.getElementById("legend-visible");
+    const resetBtn = document.getElementById("legend-reset");
+    if (visEl && resetBtn) {
+      const allItems = siteFeatures();
+      const shownItems = visibleFeatures(allItems, state.mapUi);
+      visEl.hidden = !anyFiltered;
+      resetBtn.hidden = !anyFiltered;
+      if (anyFiltered) visEl.textContent = `\u53EF\u89C1 ${shownItems.length} / \u5171 ${allItems.length}`;
+    }
+  }
+  var mapKeyEl = document.getElementById("map-key");
+  if (mapKeyEl) {
+    mapKeyEl.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-legend]");
+      if (!btn) return;
+      const ui2 = getLayers(state.mapUi);
+      const k = btn.dataset.legend;
+      if (k === "past") ui2.routePast = ui2.routePast === false;
+      else if (k === "next") ui2.routeNext = ui2.routeNext === false;
+      else if (k === "rail") ui2.routeRail = ui2.routeRail === false;
+      else if (k === "point") ui2.points = !ui2.points;
+      else if (k === "robot") ui2.robots = !ui2.robots;
+      else if (k === "dock") ui2.docks = !ui2.docks;
+      else if (k === "zone") ui2.zones = !ui2.zones;
+      else if (k === "danger" || k === "warn") {
+        ui2.alertLevels = { danger: true, warn: true, info: true, ...ui2.alertLevels || {} };
+        ui2.alertLevels[k] = !ui2.alertLevels[k];
+        ui2.alerts = ui2.alertLevels.danger || ui2.alertLevels.warn;
+      }
+      state.mapUi = ui2;
+      refreshFilters();
+    });
+    const legendReset = document.getElementById("legend-reset");
+    if (legendReset) {
+      legendReset.onclick = () => {
+        state.mapUi = defaultLayers();
+        state.preModeLayers = null;
+        refreshFilters();
+      };
     }
   }
   function revealFeature(item) {
@@ -19274,21 +21596,20 @@ void main() {
     const key = { point: "points", ap: "aps", work: "work", route: "route", robot: "robots", dock: "docks", alert: "alerts" }[item.kind];
     if (item.area) ui2.pointAreas[item.area] = true;
     if (item.kind === "work" && ui2.workStatus !== item.state) ui2.workStatus = "all";
+    if (item.kind === "point" || item.kind === "route") {
+      ui2.routePast = true;
+      ui2.routeNext = true;
+      ui2.routeRail = true;
+    }
+    if (item.kind === "alert" && item.level) {
+      ui2.alertLevels = { danger: true, warn: true, info: true, ...ui2.alertLevels || {}, [item.level]: true };
+    }
     ui2[key] = true;
     if (!getLayers(ui2)[key]) ui2.mode = "all";
     syncMapToolbarState();
   }
   function locateFeature(id2) {
-    const item = siteFeatures().find((feature) => feature.id === id2);
-    if (!item) return false;
-    if (!projectSite(item.coords, false)) {
-      if (item.kind !== "alert") return false;
-      if (state.trayOpen) toggleAlerts(false);
-      showAlertModal(item);
-      return true;
-    }
-    setFocus(item.kind === "point" ? "inspectionPoint" : item.kind, item.id);
-    return true;
+    return navigateReview("item/" + id2);
   }
   function refreshFilters() {
     syncMapToolbarState();
@@ -19298,10 +21619,18 @@ void main() {
   }
   for (const button of toolbar.querySelectorAll("[data-map-mode]")) {
     button.onclick = () => {
+      const nextMode = button.dataset.mapMode;
       const ui2 = state.mapUi;
-      ui2.mode = button.dataset.mapMode;
-      if (ui2.mode !== "work") ui2.route = ui2.points = true;
-      if (ui2.mode !== "patrol") ui2.work = ui2.zones = true;
+      if (nextMode !== "all" && ui2.mode === nextMode) {
+        state.mapUi = state.preModeLayers ? structuredClone(state.preModeLayers) : { ...ui2, mode: "all" };
+        state.preModeLayers = null;
+      } else {
+        if (nextMode !== "all" && ui2.mode === "all") state.preModeLayers = structuredClone(ui2);
+        if (nextMode === "all") state.preModeLayers = null;
+        ui2.mode = nextMode;
+        if (ui2.mode !== "work") ui2.route = ui2.points = true;
+        if (ui2.mode !== "patrol") ui2.work = ui2.zones = true;
+      }
       syncMapToolbarState();
       setFocus("all", "global");
       openPopover();
@@ -19336,7 +21665,6 @@ void main() {
       button.setAttribute("aria-expanded", show);
       popover.classList.toggle("open", show);
       if (show) {
-        closeMapPopup();
         feedback.textContent = "";
         if (popover === search) query.focus();
       }
@@ -19345,16 +21673,129 @@ void main() {
   for (const button of popoverButtons) button.onclick = () => openPopover(button);
   function handleMapSearch(event) {
     event.preventDefault();
-    const hit = searchSite(siteFeatures(), document.getElementById("map-search-type").value, query.value);
-    if (!hit) {
-      feedback.textContent = query.value.trim() ? "\u672A\u627E\u5230\u5339\u914D\u7684\u5730\u56FE\u5BF9\u8C61" : "\u8BF7\u8F93\u5165\u540D\u79F0\u3001\u7F16\u53F7\u6216\u4F5C\u4E1A\u7968\u53F7";
-      return;
+    const input = query.value.trim();
+    const qLower = input.toLowerCase();
+    const id2 = input.toUpperCase();
+    const type = document.getElementById("map-search-type").value;
+    const features = siteFeatures().filter((f) => type === "all" || f.kind === type);
+    let path;
+    if (type === "all" || type === "route") {
+      const plan = DATA.patrolSchedules.find((p) => p.id === id2);
+      const check = DATA.inspectionChecks.find((c) => c.id === id2 || c.attempts.some((a) => a.evidence === id2));
+      if (plan) path = "item/" + plan.id;
+      if (check) path = "check/" + check.id;
     }
-    if (!locateFeature(hit.id)) {
-      feedback.textContent = "\u8BE5\u5BF9\u8C61\u6682\u65E0\u6709\u6548\u4F4D\u7F6E";
+    const point = features.find((f) => f.objects?.some((o) => o.id === id2));
+    if (point) path = "item/" + id2;
+    const exact = features.find((f) => [f.id, f.parkingId, f.ticketNo].includes(id2));
+    if (exact) path = "item/" + exact.id;
+    if (!path && input) {
+      const kindLabel = { robot: "\u673A\u5668\u4EBA", point: "\u5DE1\u68C0\u70B9", object: "\u5DE1\u68C0\u5BF9\u8C61", route: "\u5DE1\u68C0\u4EFB\u52A1", work: "\u4F5C\u4E1A\u770B\u62A4", dock: "\u5145\u7535\u623F", ap: "AP \u8BBE\u5907", alert: "\u544A\u8B66/\u9884\u8B66" };
+      const statusZh = {
+        arrived: "\u5DF2\u5230\u70B9",
+        pending: "\u5F85\u5DE1\u68C0",
+        running: "\u6267\u884C\u4E2D",
+        completed: "\u5DF2\u5B8C\u6210",
+        guarding: "\u770B\u62A4\u4E2D",
+        paused: "\u5DF2\u6302\u8D77",
+        terminated: "\u5DF2\u7EC8\u6B62",
+        safe: "\u6B63\u5E38",
+        warn: "\u8B66\u544A",
+        danger: "\u4E25\u91CD",
+        charging: "\u5145\u7535\u4E2D"
+      };
+      const toZh = (v) => statusZh[v] || v || "";
+      const candidates = [];
+      const scoreOf = (itemId, label) => {
+        const idL = (itemId || "").toLowerCase();
+        const lbL = (label || "").toLowerCase();
+        if (idL === qLower || lbL === qLower) return 0;
+        if (idL.startsWith(qLower)) return 1;
+        if (lbL.startsWith(qLower)) return 2;
+        if (lbL.includes(qLower)) return 3;
+        return 4;
+      };
+      if (["all", "route"].includes(type)) {
+        for (const p of DATA.patrolSchedules) {
+          if ((p.id + " " + p.name).toLowerCase().includes(qLower)) {
+            candidates.push({
+              path: "item/" + p.id,
+              id: p.id,
+              label: p.name,
+              kind: "route",
+              area: p.type,
+              status: PATROL_STATUS[p.state],
+              score: scoreOf(p.id, p.name)
+            });
+          }
+        }
+      }
+      if (["all", "point"].includes(type)) {
+        for (const f of features.filter((x) => x.kind === "point")) {
+          for (const o of f.objects || []) {
+            if ((o.id + " " + o.name + " " + o.method).toLowerCase().includes(qLower)) {
+              candidates.push({
+                path: "item/" + o.id,
+                id: o.id,
+                label: `${o.name} \xB7 ${o.method}`,
+                kind: "object",
+                area: f.name,
+                status: f.reached ? "\u5DF2\u5230\u70B9" : "\u5F85\u5DE1\u68C0",
+                score: scoreOf(o.id, o.name)
+              });
+            }
+          }
+        }
+      }
+      for (const f of features) {
+        if (f.kind === "route" && candidates.some((c) => c.label === f.name)) continue;
+        if (!searchSite([f], type, input)) continue;
+        const label = f.defect || f.name || f.id;
+        candidates.push({
+          path: "item/" + f.id,
+          id: f.id,
+          label,
+          kind: f.kind,
+          area: f.areaName || (f.area ? f.area + " \u533A" : ""),
+          status: toZh(f.state || f.status),
+          score: scoreOf(f.id, label)
+        });
+      }
+      candidates.sort((a, b) => a.score - b.score || a.id.localeCompare(b.id));
+      if (candidates.length === 1) path = candidates[0].path;
+      else if (candidates.length > 1) {
+        const renderList = (limit) => {
+          const nodes = candidates.slice(0, limit).map((c) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            const meta = [kindLabel[c.kind] || "\u8BB0\u5F55", c.area, c.status, c.id].filter(Boolean).join(" \xB7 ");
+            b.innerHTML = `<strong>${c.label}</strong><small>${meta}</small>`;
+            b.onclick = () => {
+              openPopover();
+              navigateReview(c.path);
+            };
+            return b;
+          });
+          if (candidates.length > limit) {
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "rv-search-more";
+            more.textContent = `\u5C55\u5F00\u5168\u90E8 ${candidates.length} \u6761\u5339\u914D\u7ED3\u679C\uFF08\u8FD8\u6709 ${candidates.length - limit} \u6761\uFF09`;
+            more.onclick = () => renderList(candidates.length);
+            nodes.push(more);
+          }
+          feedback.replaceChildren(...nodes);
+        };
+        renderList(12);
+        return;
+      }
+    }
+    if (!path) {
+      feedback.textContent = input ? "\u5F53\u524D\u7C7B\u578B\u4E0B\u672A\u627E\u5230\u5339\u914D\u8BB0\u5F55\uFF0C\u8BF7\u5C1D\u8BD5\u5173\u952E\u8BCD\u6216\u5B8C\u6574\u7F16\u53F7" : "\u8BF7\u8F93\u5165\u540D\u79F0\u3001\u5173\u952E\u8BCD\u3001\u7F16\u53F7\u6216\u4F5C\u4E1A\u7968\u53F7";
       return;
     }
     openPopover();
+    navigateReview(path);
   }
   search.onsubmit = handleMapSearch;
   query.oninput = () => {
@@ -19365,12 +21806,47 @@ void main() {
     if (state.trayOpen && !alertTray.contains(event.target) && !alertToggle.contains(event.target) && !detailOverlay.contains(event.target)) toggleAlerts(false);
   });
   document.addEventListener("keydown", (event) => {
+    if (detailOverlay.style.display === "flex" && detailOverlay.getAttribute("aria-modal") === "true") {
+      if (event.key === "Tab") {
+        const controls = [...detailOverlay.querySelectorAll("button:not(:disabled),summary")].filter((el) => el.getClientRects().length);
+        const first = controls[0], last = controls.at(-1);
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last?.focus();
+        }
+        if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }
+      const vShell = detailBody.querySelector("[data-video-player]");
+      if (vShell?._videoControl) {
+        if (event.key === " ") {
+          event.preventDefault();
+          vShell._videoControl.togglePlay();
+          return;
+        }
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          vShell._videoControl.seekBy(-2);
+          return;
+        }
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          vShell._videoControl.seekBy(2);
+          return;
+        }
+      }
+    }
     if (event.key !== "Escape") return;
+    const activeVidShell = detailBody.querySelector("[data-video-player]");
+    if (activeVidShell?._videoControl?.exitFull()) return;
     if (document.getElementById("evi-modal").style.display === "flex") {
       document.getElementById("evi-modal").style.display = "none";
       return;
     }
-    if (detailOverlay.style.display === "flex") return closeDetail();
+    if (toolbar.querySelector(".toolbar-popover.open")) return openPopover();
+    if (detailOverlay.style.display === "flex") return goReviewBack();
     if (state.trayOpen) return toggleAlerts(false);
     openPopover();
     closeMapPopup();

@@ -139,12 +139,25 @@ export function visibleFeatures(features, ui) {
         switch (feature.kind) {
             case 'work': return (layers.work || layers.zones) &&
                 (layers.workStatus === 'all' || feature.state === layers.workStatus);
-            case 'route': return layers.route;
+            case 'route': {
+                if (!layers.route) return false;
+                if (layers.routeRail === false && feature.driveType === '挂轨') return false;
+                return true;
+            }
             case 'robot': return layers.robots;
             case 'dock': return layers.docks;
-            case 'alert': return layers.alerts;
+            case 'alert': {
+                if (!layers.alerts) return false;
+                if (layers.alertLevels && feature.level && layers.alertLevels[feature.level] === false) return false;
+                return true;
+            }
             case 'ap': return layers.aps && layers.pointAreas[feature.area];
-            case 'point': return layers.points && layers.pointAreas[feature.area];
+            case 'point': {
+                if (!layers.points || !layers.pointAreas[feature.area]) return false;
+                if (layers.routePast === false && feature.reached) return false;
+                if (layers.routeNext === false && !feature.reached) return false;
+                return true;
+            }
             default: return false;
         }
     });
@@ -155,8 +168,9 @@ export function searchSite(features, type, text) {
     if (!query) return null;
     const candidates = features.filter(item => type === 'all' || item.kind === type);
     return candidates.find(item => item.id.toLowerCase() === query) || candidates.find(item =>
-        [item.id, item.name, item.ticketNo, item.point?.name, item.pointId, item.robot, item.bot, item.areaName,
-            item.parkingId, ...(item.objects || []).flatMap(object => [object.id, object.name])]
+        [item.id, item.name, item.defect, item.ticketNo, item.workType, item.workLevel, item.point?.name, item.pointId,
+            item.robot, item.bot, item.areaName, item.loc, item.parkingId,
+            ...(item.objects || []).flatMap(object => [object.id, object.name, object.method])]
             .some(field => field?.toLowerCase().includes(query))
     );
 }

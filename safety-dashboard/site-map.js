@@ -30,12 +30,21 @@ function makePin(item, labels) {
     pin.className = `site-pin pin-${item.kind}`;
     pin.dataset.feature = item.id;
     pin.dataset.status = item.state || item.status || '';
-    const details = [layerNames[item.kind], item.id, item.name, item.label];
-    if (item.kind === 'point') details.push(item.parkingId, `${item.objects.length} 个巡检对象`, item.reached ? '已到点' : '待巡检');
-    if (item.kind === 'work') details.push(item.status, item.method, item.robot, item.route);
-    if (item.kind === 'alert') {
+    const details = [];
+    if (item.kind === 'point') {
+        const content = (item.objects || []).map(o => `${o.name}（${o.method}）`).join('、');
+        const timeText = item.plannedTime ? `${item.plannedLabel || '计划检查'} ${item.plannedTime}` : null;
+        const resultText = item.status === 'danger' ? '存在严重告警' : item.status === 'warn' ? '存在警告' : item.reached ? '已到点' : '待巡检';
+        details.push(item.name, content || '常规巡检', timeText, resultText);
+    } else if (item.kind === 'work') {
+        details.push(item.name, item.workLevel || item.workType, item.status, item.method, item.robot);
+    } else if (item.kind === 'alert') {
         pin.dataset.level = item.level;
-        details.push(item.level === 'danger' ? '严重' : item.level === 'warn' ? '警告' : '', item.defect, item.state);
+        const evType = item.eventType === 'warning' ? '预警' : '告警';
+        const lvl = item.level === 'danger' ? '严重' : item.level === 'warn' ? '警告' : '提示';
+        details.push(`${evType} · ${lvl}`, item.defect, item.loc || item.device, item.state);
+    } else {
+        details.push(layerNames[item.kind], item.id, item.name, item.label);
     }
     pin.title = details.filter(Boolean).join(' · ');
     pin.setAttribute('aria-label', pin.title);
@@ -250,7 +259,7 @@ function renderBoard(items, layers) {
     }
 }
 
-export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
+export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit, robotRoute }) {
     const root = byId('map');
     const canvas = byId('site-scene');
     const surroundings = byId('site-surroundings');
@@ -393,6 +402,8 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
                     paths.prepend(group);
                 } else paths.append(group);
                 for (const [part, coords] of [['past', item.path], ['next', item.futurePath]]) {
+                    if (part === 'past' && layers.routePast === false) continue;
+                    if (part === 'next' && layers.routeNext === false) continue;
                     const line = coords?.map(project);
                     if (!line || line.length < 2 || line.includes(null)) continue;
                     for (let i = 1; i < line.length; i++) segments.push([line[i - 1], line[i]]);
@@ -574,9 +585,15 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
         setView(zoom, offsetSite(drag.center, -dx * kx / scale(), -dy * ky / scale(), flat, orbit));
     }, { signal });
     root.addEventListener('pointercancel', () => { drag = null; }, { signal });
+    let pendingRobotClick;
     function select(event) {
         const target = event.target.closest('[data-feature]');
-        if (target) onSelect(target.dataset.feature);
+        clearTimeout(pendingRobotClick);
+        const id = target?.dataset.feature;
+        const route = id && robotRoute?.(id);
+        if (route && event.detail === 1) pendingRobotClick = setTimeout(() => onSelect(id), 280);
+        else if (route && event.detail === 2) onSelect(route);
+        else if (target) onSelect(id);
         else if (root.contains(event.target)) onEmpty();
     }
     root.addEventListener('click', event => {
@@ -609,6 +626,8 @@ export function createSiteMap({ onSelect, onMove, onEmpty, onOrbit }) {
     initScene();
     return {
         project, focus, focusRoute, getFrame: () => frame,
+        captureView: () => ({ zoom, center: [...center], orbit: { ...orbit } }),
+        restoreView(view) { orbit = { ...view.orbit }; setView(view.zoom, view.center); onOrbit?.(); },
         reset: () => { resetOrbit(); setView(1, siteCoord(0.5, 0.5)); onOrbit?.(); },
         rotateBy, tiltBy, getOrbit,
         update(items, ui, focusId, focusWaypoint) {

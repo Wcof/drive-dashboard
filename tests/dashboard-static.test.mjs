@@ -52,16 +52,16 @@ test("the map fills the screen under two floating sidebars and a persistent aler
   assert.ok(siteMap.includes("observer.observe(rightPanel)"));
   assert.ok(app.includes("const frame = map.getFrame()"));
   assert.match(html, /华御智工/);
-  assert.match(html, /智能巡检机器人指挥中心 - 华御智工/);
+  assert.match(html, /智能机器人集群指挥中心 - 华御智工/);
   assert.doesNotMatch(html, /极客光年/);
   ["机器人本体", "看护任务", "业务本体", "参考工厂", "大为制氨", "overview-panel", "ontology-panel", "alarm-overview", "business-ontology"]
     .forEach((stale) => assert.doesNotMatch(html, new RegExp(stale)));
-  ["参考工厂", "业务本体", "机器人本体", "看护任务"].forEach((stale) => assert.doesNotMatch(app, new RegExp(stale)));
+  ["参考工厂", "业务本体", "机器人本体"].forEach((stale) => assert.doesNotMatch(app, new RegExp(stale)));
 });
 
 test("command KPIs distinguish safety signals, evidence, snapshots and dispatch availability", () => {
-  for (const label of ["未闭环严重告警", "有效巡检率", "待补检与核验", "正在看护", "可调度机器人"]) {
-    assert.ok(app.includes(label));
+  for (const label of ["严重未闭环", "有效巡检率", "待补检与核验", "正在看护", 'data-review="fleet/ready"']) {
+    assert.ok(app.includes(label), label);
   }
   for (const label of ["园区天气", "连续安全天数", "业务预留"]) assert.ok(!html.includes(label));
   assert.doesNotMatch(app, /气体压力突降|robot\.online !== false/);
@@ -72,8 +72,31 @@ test("command KPIs distinguish safety signals, evidence, snapshots and dispatch 
   assert.ok(app.includes("isOpenAlert(alert)"));
 });
 
+test("V2 secondary modals remove related records and teams while emphasizing charts, video evidence, and business jumps", () => {
+  const review = read("../safety-dashboard/review.js");
+  assert.doesNotMatch(review, /关联记录|责任班组|所属班组|开启拾音|同步听诊拾音/);
+  assert.doesNotMatch(app.slice(app.indexOf("    alerts: ["), app.indexOf("    docks: [")), /owner:/);
+  for (const token of [
+    "rv-hbar-list", "rv-hist-bars", "rv-gauge", "rv-spectrum", "rv-trend-svg", "rv-gc",
+    "AI结论摘要", "sensorLineChartSvg",
+    "data-video-player", "演示视频", "视频证据缺口", "判定依据待补充",
+    "data-biz-jump", "进入告警处置", "进入预警核查", "进入巡检统计",
+    "进入巡检检查", "进入补检处理", "进入调度台", "进入远程控制", "进入作业票", "进入装置监测"
+  ]) {
+    assert.ok(review.includes(token), token);
+  }
+  assert.ok(app.includes("source: '定点巡检'"));
+  assert.ok(app.includes("sensorSeries:"));
+  assert.ok(html.includes('id="tray-tabs"'));
+  assert.ok(html.includes('data-legend="past"'));
+  assert.ok(html.includes('id="biz-jump-toast"'));
+  assert.ok(app.includes("initVideoPlayer"));
+  assert.ok(app.includes("handleBizJump"));
+  assert.ok(app.includes("state.preModeLayers"));
+});
+
 test("alert details show demo imagery beside the record without a second modal", () => {
-  const detail = app.slice(app.indexOf("const renderAlertPreview"), app.indexOf("const showAlertList"));
+  const detail = app.slice(app.indexOf("const renderAlertPreview"), app.indexOf("const reviewHistory"));
   assert.doesNotMatch(app, /data-evidence|dataset\.evidence|查看演示影像/);
   assert.doesNotMatch(detail, /openEvidenceModal/);
   for (const text of ["alert-preview", "alert-record", "演示影像", "本次记录", "上次记录", "责任班组", "下一步", "查看告警位置", "查看巡检路线"]) {
@@ -167,7 +190,7 @@ test("fleet totals and nearby work share the panel while route and inspection pr
 });
 
 test("station-wide alerts share the floating tray while device comparisons stay separate", () => {
-  ["装置情况", "全部告警"].forEach((token) => assert.match(`${html}\n${app}`, new RegExp(token)));
+  ["装置情况", "告警与预警"].forEach((token) => assert.match(`${html}\n${app}`, new RegExp(token)));
   ["ds-cmp-row", "ds-cmp-head", "ds-sys", "ds-remote", "ds-robot", "ds-delta"].forEach((token) => {
     assert.match(html + app, new RegExp(token));
     assert.match(commandCss, new RegExp(`\\.${token}`));
@@ -179,7 +202,7 @@ test("station-wide alerts share the floating tray while device comparisons stay 
   assert.ok(app.includes("source: '设备监测', apId: 'AP-C3'"));
   assert.ok(app.includes("alertSource(alert)"));
   assert.ok(app.includes("compareSamples(item)"));
-  assert.ok(app.includes("showSampleDetail(btn.dataset.unit, btn.dataset.system)"));
+  assert.ok(app.includes("navigateReview('sample/'+btn.dataset.unit+'/'+btn.dataset.system)"));
   assert.match(app, /空分装置/);
   assert.match(app, /合成装置/);
 });

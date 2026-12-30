@@ -109,7 +109,10 @@ export function alertSummary(alerts) {
     const critical = open.filter(a => a.level === 'danger');
     const others = open.filter(a => a.level !== 'danger');
     const dispatched = open.filter(a => a.state === '已发单处置').length;
-    return { open: [...critical, ...others], critical, others, dispatched };
+    const ordered = [...critical, ...others];
+    const alarms = ordered.filter(a => (a.eventType || 'alarm') === 'alarm');
+    const warnings = ordered.filter(a => a.eventType === 'warning');
+    return { open: ordered, critical, others, dispatched, alarms, warnings };
 }
 
 export function compareSamples(item) {
